@@ -249,6 +249,25 @@ func TestDryRunDuplicateStatsMatchRealRun(t *testing.T) {
 	}
 }
 
+func TestDryRunSameRunDuplicateRenamesSecond(t *testing.T) {
+	root := t.TempDir()
+	mtime := time.Date(2024, 5, 6, 12, 0, 0, 0, time.Local)
+	mustWriteFile(t, filepath.Join(root, "d1", "same.jpg"), "one", mtime)
+	mustWriteFile(t, filepath.Join(root, "d2", "same.jpg"), "two", mtime)
+
+	org, _, stats := newTestOrganizer(t, root, func(c *config.Config) {
+		c.Security.DryRun = true
+		c.Processing.DuplicateHandling = "rename"
+	})
+	if err := org.OrganizeFiles(); err != nil {
+		t.Fatal(err)
+	}
+	if stats.Count(statistics.DuplicatesFound) != 1 || stats.Count(statistics.DuplicatesRenamed) != 1 || stats.Count(statistics.FilesOrganized) != 2 {
+		t.Fatalf("dry-run same-run duplicates: found=%d renamed=%d organized=%d, want 1/1/2",
+			stats.Count(statistics.DuplicatesFound), stats.Count(statistics.DuplicatesRenamed), stats.Count(statistics.FilesOrganized))
+	}
+}
+
 func TestArchiveFinishedMonths(t *testing.T) {
 	root := t.TempDir()
 	mustWriteFile(t, filepath.Join(root, "2023", "05", "06", "a.jpg"), "may-photo", time.Time{})

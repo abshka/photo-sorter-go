@@ -16,7 +16,7 @@ A command-line tool that organizes photos into a date-based folder structure (`Y
 
 ## Installation
 
-Requires Go 1.21+.
+Requires Go 1.26+.
 
 ```bash
 go build -o photo-sorter ./cmd/photo-sorter
