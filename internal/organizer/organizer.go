@@ -126,6 +126,10 @@ func (fo *FileOrganizer) discoverFiles() ([]FileInfo, error) {
 		}
 
 		if info.IsDir() {
+			if fo.config.Processing.TopLevelOnly && filepath.Clean(path) != filepath.Clean(fo.config.SourceDirectory) {
+				fo.logger.Debugf("Skipping subdirectory (top_level_only): %s", path)
+				return filepath.SkipDir
+			}
 			fo.stats.IncrementDirectoriesScanned()
 			if fo.config.Processing.SkipOrganized && fo.isAlreadyOrganized(path) {
 				fo.logger.Debugf("Skipping already organized directory: %s", path)

@@ -48,6 +48,7 @@ type ProcessingConfig struct {
 	MoveFiles         bool   `mapstructure:"move_files"`
 	DuplicateHandling string `mapstructure:"duplicate_handling"`
 	SkipOrganized     bool   `mapstructure:"skip_organized"`
+	TopLevelOnly      bool   `mapstructure:"top_level_only"`
 	CreateBackups     bool   `mapstructure:"create_backups"`
 }
 

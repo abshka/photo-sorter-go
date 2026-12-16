@@ -42,6 +42,10 @@ processing:
   # Skip directories that appear to already be organized by date
   skip_organized: true
 
+  # Only process files directly in the source directory;
+  # subdirectories (e.g. event folders) are left untouched
+  top_level_only: false
+
   # Create backup copies before moving/modifying files
   create_backups: false
 

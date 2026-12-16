@@ -102,6 +102,7 @@ photo-sorter [flags] [directory]
 
 - `--config`: Path to configuration file
 - `--dry-run`: Simulate without making changes
+- `--top-level`: Only process files directly in the source directory; leave subdirectories (e.g. manually named event folders) untouched
 - `--source`: Source directory
 - `--target`: Target directory
 - `--verbose`: Enable debug logging
@@ -187,6 +188,7 @@ processing:
   move_files: true # true = move files, false = copy files
   duplicate_handling: "rename" # rename, skip, or overwrite
   skip_organized: true # Skip already organized folders
+  top_level_only: false # Only process loose files in the source root; ignore all subdirectories
 
 # Performance settings
 performance:

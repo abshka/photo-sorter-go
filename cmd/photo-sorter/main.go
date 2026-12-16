@@ -27,6 +27,7 @@ var (
 	sourceDir string
 	targetDir string
 	dryRun    bool
+	topLevel  bool
 	verbose   bool
 	quiet     bool
 	version   string
@@ -106,6 +107,7 @@ func init() {
 	rootCmd.Flags().StringVar(&sourceDir, "source", "", "source directory containing media files")
 	rootCmd.Flags().StringVar(&targetDir, "target", "", "target directory for organized files (default: organize in place)")
 	rootCmd.Flags().BoolVar(&dryRun, "dry-run", false, "simulate organization without making changes")
+	rootCmd.Flags().BoolVar(&topLevel, "top-level", false, "only process files directly in the source directory (do not descend into subdirectories)")
 
 	serveCmd.Flags().IntVar(&port, "port", 8080, "port to run web server on")
 
@@ -282,6 +284,10 @@ func loadConfig(args []string) (*config.Config, error) {
 
 	if targetDir != "" {
 		cfg.TargetDirectory = &targetDir
+	}
+
+	if topLevel {
+		cfg.Processing.TopLevelOnly = true
 	}
 
 	if cfg.SourceDirectory == "" && len(args) > 0 {
