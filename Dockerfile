@@ -16,7 +16,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -ldflags '-extldflag
 
 FROM alpine:latest
 
-RUN apk --no-cache add ca-certificates ffmpeg
+RUN apk --no-cache add ca-certificates
 
 RUN addgroup -g 1001 -S photosorter && \
     adduser -u 1001 -S photosorter -G photosorter

@@ -18,13 +18,6 @@ type Statistics struct {
 	FilesWithErrors     int64
 	FilesWithoutDates   int64
 
-	VideoFilesFound     int64
-	VideoFilesProcessed int64
-	ThumbnailsFound     int64
-	VideoPairsFound     int64
-	MPGTHMMerged        int64
-	MPGTHMErrors        int64
-
 	DuplicatesFound    int64
 	DuplicatesRenamed  int64
 	DuplicatesSkipped  int64
@@ -36,10 +29,6 @@ type Statistics struct {
 	FilesPerSecond  float64
 	BytesProcessed  int64
 	AverageFileSize int64
-
-	CacheHits    int64
-	CacheMisses  int64
-	CacheHitRate float64
 
 	DirectoriesCreated int64
 	DirectoriesScanned int64
@@ -64,9 +53,6 @@ type StatError struct {
 // DateExtractionStats contains statistics about date extraction methods.
 type DateExtractionStats struct {
 	FromEXIF         int64
-	FromVideoMeta    int64
-	FromThumbnail    int64
-	FromFileName     int64
 	FromModTime      int64
 	ExtractionErrors int64
 }
@@ -74,10 +60,9 @@ type DateExtractionStats struct {
 // NewStatistics returns a new Statistics instance.
 func NewStatistics() *Statistics {
 	return &Statistics{
-		StartTime:           time.Now(),
-		FileTypeStats:       make(map[string]int64),
-		Errors:              make([]StatError, 0),
-		DateExtractionStats: DateExtractionStats{},
+		StartTime:     time.Now(),
+		FileTypeStats: make(map[string]int64),
+		Errors:        make([]StatError, 0),
 	}
 }
 
@@ -121,36 +106,6 @@ func (s *Statistics) IncrementFilesWithoutDates() {
 	atomic.AddInt64(&s.FilesWithoutDates, 1)
 }
 
-// IncrementVideoFilesFound increases the count of found video files by 1.
-func (s *Statistics) IncrementVideoFilesFound() {
-	atomic.AddInt64(&s.VideoFilesFound, 1)
-}
-
-// IncrementVideoFilesProcessed increases the count of processed video files by 1.
-func (s *Statistics) IncrementVideoFilesProcessed() {
-	atomic.AddInt64(&s.VideoFilesProcessed, 1)
-}
-
-// IncrementThumbnailsFound increases the count of found thumbnails by 1.
-func (s *Statistics) IncrementThumbnailsFound() {
-	atomic.AddInt64(&s.ThumbnailsFound, 1)
-}
-
-// IncrementVideoPairsFound increases the count of found video pairs by 1.
-func (s *Statistics) IncrementVideoPairsFound() {
-	atomic.AddInt64(&s.VideoPairsFound, 1)
-}
-
-// IncrementMPGTHMMerged increases the count of merged MPG/THM pairs by 1.
-func (s *Statistics) IncrementMPGTHMMerged() {
-	atomic.AddInt64(&s.MPGTHMMerged, 1)
-}
-
-// IncrementMPGTHMErrors increases the count of MPG/THM errors by 1.
-func (s *Statistics) IncrementMPGTHMErrors() {
-	atomic.AddInt64(&s.MPGTHMErrors, 1)
-}
-
 // IncrementDuplicatesFound increases the count of found duplicates by 1.
 func (s *Statistics) IncrementDuplicatesFound() {
 	atomic.AddInt64(&s.DuplicatesFound, 1)
@@ -181,56 +136,11 @@ func (s *Statistics) IncrementDirectoriesScanned() {
 	atomic.AddInt64(&s.DirectoriesScanned, 1)
 }
 
-// IncrementCacheHits increases the cache hit count by 1.
-func (s *Statistics) IncrementCacheHits() {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	s.CacheHits++
-}
-
-// IncrementCacheMisses increases the cache miss count by 1.
-func (s *Statistics) IncrementCacheMisses() {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	s.CacheMisses++
-}
-
-// UpdateCacheHitRate updates the cache hit rate based on current hits and misses.
-func (s *Statistics) UpdateCacheHitRate() {
-	hits := atomic.LoadInt64(&s.CacheHits)
-	misses := atomic.LoadInt64(&s.CacheMisses)
-	total := hits + misses
-	if total > 0 {
-		s.CacheHitRate = float64(hits) / float64(total)
-	}
-}
-
 // IncrementDateFromEXIF increases the count of dates extracted from EXIF by 1.
 func (s *Statistics) IncrementDateFromEXIF() {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 	s.DateExtractionStats.FromEXIF++
-}
-
-// IncrementDateFromVideoMeta increases the count of dates extracted from video metadata by 1.
-func (s *Statistics) IncrementDateFromVideoMeta() {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	s.DateExtractionStats.FromVideoMeta++
-}
-
-// IncrementDateFromThumbnail increases the count of dates extracted from thumbnails by 1.
-func (s *Statistics) IncrementDateFromThumbnail() {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	s.DateExtractionStats.FromThumbnail++
-}
-
-// IncrementDateFromFileName increases the count of dates extracted from filenames by 1.
-func (s *Statistics) IncrementDateFromFileName() {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	s.DateExtractionStats.FromFileName++
 }
 
 // IncrementDateFromModTime increases the count of dates extracted from modification time by 1.
@@ -277,8 +187,6 @@ func (s *Statistics) Finalize() {
 	if totalProcessed > 0 {
 		s.AverageFileSize = bytesProcessed / totalProcessed
 	}
-
-	s.UpdateCacheHitRate()
 }
 
 // AddError records an error that occurred during processing.
@@ -308,14 +216,6 @@ Files:
 		Errors: %d
 		Without Dates: %d
 
-Videos:
-		Videos Found: %d
-		Videos Processed: %d
-		Thumbnails Found: %d
-		Video Pairs: %d
-		MPG/THM Merged: %d
-		MPG/THM Errors: %d
-
 Duplicates:
 		Found: %d
 		Renamed: %d
@@ -328,16 +228,8 @@ Performance:
 		Bytes Processed: %s
 		Average File Size: %s
 
-Cache:
-		Hits: %d
-		Misses: %d
-		Hit Rate: %.2f%%
-
 Date Extraction:
 		From EXIF: %d
-		From Video Metadata: %d
-		From Thumbnail: %d
-		From Filename: %d
 		From ModTime: %d
 		Extraction Errors: %d
 
@@ -352,12 +244,6 @@ Directories:
 		atomic.LoadInt64(&s.FilesSkipped),
 		atomic.LoadInt64(&s.FilesWithErrors),
 		atomic.LoadInt64(&s.FilesWithoutDates),
-		atomic.LoadInt64(&s.VideoFilesFound),
-		atomic.LoadInt64(&s.VideoFilesProcessed),
-		atomic.LoadInt64(&s.ThumbnailsFound),
-		atomic.LoadInt64(&s.VideoPairsFound),
-		atomic.LoadInt64(&s.MPGTHMMerged),
-		atomic.LoadInt64(&s.MPGTHMErrors),
 		atomic.LoadInt64(&s.DuplicatesFound),
 		atomic.LoadInt64(&s.DuplicatesRenamed),
 		atomic.LoadInt64(&s.DuplicatesSkipped),
@@ -366,13 +252,7 @@ Directories:
 		s.FilesPerSecond,
 		formatBytes(atomic.LoadInt64(&s.BytesProcessed)),
 		formatBytes(s.AverageFileSize),
-		atomic.LoadInt64(&s.CacheHits),
-		atomic.LoadInt64(&s.CacheMisses),
-		s.CacheHitRate*100,
 		s.DateExtractionStats.FromEXIF,
-		s.DateExtractionStats.FromVideoMeta,
-		s.DateExtractionStats.FromThumbnail,
-		s.DateExtractionStats.FromFileName,
 		s.DateExtractionStats.FromModTime,
 		s.DateExtractionStats.ExtractionErrors,
 		atomic.LoadInt64(&s.DirectoriesCreated),
@@ -435,16 +315,12 @@ func formatBytes(bytes int64) string {
 
 // GetTotalFilesProcessed returns the total number of files processed.
 func (s *Statistics) GetTotalFilesProcessed() int64 {
-	s.mutex.RLock()
-	defer s.mutex.RUnlock()
-	return s.TotalFilesProcessed
+	return atomic.LoadInt64(&s.TotalFilesProcessed)
 }
 
 // GetFilesOrganized returns the total number of files organized.
 func (s *Statistics) GetFilesOrganized() int64 {
-	s.mutex.RLock()
-	defer s.mutex.RUnlock()
-	return s.FilesOrganized
+	return atomic.LoadInt64(&s.FilesOrganized)
 }
 
 // GetFilesWithErrors returns the total number of files with errors.
