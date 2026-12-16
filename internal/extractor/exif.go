@@ -1,27 +1,16 @@
 package extractor
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/rwcarlsen/goexif/exif"
+	"github.com/bep/imagemeta"
 )
-
-// exifPrefixSize is how much of a file is read first for EXIF parsing. For TIFF
-// based formats goexif otherwise copies the whole file into memory.
-const exifPrefixSize = 512 << 10
-
-var exifBufPool = sync.Pool{New: func() any {
-	b := make([]byte, exifPrefixSize)
-	return &b
-}}
 
 // EXIFExtractor extracts dates from image files using EXIF metadata.
 type EXIFExtractor struct {
@@ -44,7 +33,7 @@ func (e *EXIFExtractor) ExtractDate(filePath string) (*ExtractedDate, error) {
 		return nil, fmt.Errorf("file type not supported by extractor: %s", filePath)
 	}
 
-	if ed, err := e.extractWithGoExif(filePath); err == nil && ed != nil {
+	if ed, err := e.extractWithImagemeta(filePath); err == nil && ed != nil {
 		return ed, nil
 	} else {
 		e.logger.Debug("no EXIF date, using modification time", "file", filePath, "reason", err)
@@ -64,68 +53,85 @@ var supportedExts = map[string]struct{}{
 	".cr2": {}, ".nef": {}, ".arw": {}, ".dng": {}, ".raw": {},
 }
 
+var formatByExt = map[string]imagemeta.ImageFormat{
+	".jpg":  imagemeta.JPEG,
+	".jpeg": imagemeta.JPEG,
+	".png":  imagemeta.PNG,
+	".tiff": imagemeta.TIFF,
+	".tif":  imagemeta.TIFF,
+	".cr2":  imagemeta.CR2,
+	".nef":  imagemeta.NEF,
+	".arw":  imagemeta.ARW,
+	".dng":  imagemeta.DNG,
+}
+
 // SupportsFile reports whether the file is supported by this extractor.
 func (e *EXIFExtractor) SupportsFile(filePath string) bool {
 	_, ok := supportedExts[strings.ToLower(filepath.Ext(filePath))]
 	return ok
 }
 
-// extractWithGoExif extracts the date using the rwcarlsen/goexif library.
-// It decodes from a buffered prefix of the file first (EXIF headers live at
-// the start) and falls back to reading the whole file when the prefix is not enough.
-func (e *EXIFExtractor) extractWithGoExif(filePath string) (*ExtractedDate, error) {
+var exifDateTags = map[string]struct{}{
+	"DateTimeOriginal": {},
+	"CreateDate":       {},
+	"ModifyDate":       {},
+}
+
+var exifDateCandidates = []struct {
+	tag    string
+	source DateSource
+}{
+	{"DateTimeOriginal", DateSourceEXIFDateTimeOriginal},
+	{"CreateDate", DateSourceEXIFDateTimeDigitized},
+	{"ModifyDate", DateSourceEXIFDateTime},
+}
+
+// extractWithImagemeta extracts the date using bep/imagemeta. The decoder
+// streams through the container and only reads the date tags requested below.
+func (e *EXIFExtractor) extractWithImagemeta(filePath string) (*ExtractedDate, error) {
+	format, ok := formatByExt[strings.ToLower(filepath.Ext(filePath))]
+	if !ok {
+		return nil, fmt.Errorf("no imagemeta format for file: %s", filePath)
+	}
+
 	file, err := os.Open(filePath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open file: %w", err)
 	}
 	defer file.Close()
 
-	bufp := exifBufPool.Get().(*[]byte)
-	n, _ := io.ReadFull(file, *bufp)
-	prefix := (*bufp)[:n]
-	ed, err := e.decodeExif(bytes.NewReader(prefix), filePath)
-	exifBufPool.Put(bufp)
-	if err == nil {
-		return ed, nil
-	}
-
-	if _, seekErr := file.Seek(0, io.SeekStart); seekErr != nil {
-		return nil, fmt.Errorf("failed to decode EXIF: %w", err)
-	}
-	return e.decodeExif(file, filePath)
-}
-
-func (e *EXIFExtractor) decodeExif(r io.ReadSeeker, filePath string) (*ExtractedDate, error) {
-	x, err := exif.Decode(r)
+	values := make(map[string]string, len(exifDateTags))
+	_, err = imagemeta.Decode(imagemeta.Options{
+		R:           file,
+		ImageFormat: format,
+		Sources:     imagemeta.EXIF,
+		ShouldHandleTag: func(ti imagemeta.TagInfo) bool {
+			_, ok := exifDateTags[ti.Tag]
+			return ti.Source == imagemeta.EXIF && ok
+		},
+		HandleTag: func(ti imagemeta.TagInfo) error {
+			if s, ok := ti.Value.(string); ok {
+				values[ti.Tag] = s
+			}
+			return nil
+		},
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode EXIF: %w", err)
 	}
 
-	candidates := []struct {
-		tag    exif.FieldName
-		source DateSource
-	}{
-		{exif.DateTimeOriginal, DateSourceEXIFDateTimeOriginal},
-		{exif.DateTimeDigitized, DateSourceEXIFDateTimeDigitized},
-		{exif.DateTime, DateSourceEXIFDateTime},
-	}
-
-	for _, c := range candidates {
-		field, err := x.Get(c.tag)
-		if err != nil {
-			continue
-		}
-		dateStr, err := field.StringVal()
-		if err != nil {
+	for _, c := range exifDateCandidates {
+		dateStr := values[c.tag]
+		if dateStr == "" {
 			continue
 		}
 		if date := e.parseEXIFDateTime(dateStr); date != nil {
-			e.logger.Debug("extracted EXIF date", "file", filePath, "tag", string(c.tag), "date", *date)
+			e.logger.Debug("extracted EXIF date", "file", filePath, "tag", c.tag, "date", *date)
 			return &ExtractedDate{Date: *date, Source: c.source, Raw: dateStr}, nil
 		}
 	}
 
-	return nil, fmt.Errorf("no valid date found in EXIF using goexif")
+	return nil, fmt.Errorf("no valid date found in EXIF")
 }
 
 // parseEXIFDateTime parses an EXIF date time string and returns a time.Time pointer.

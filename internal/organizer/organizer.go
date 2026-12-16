@@ -33,7 +33,10 @@ type FileOrganizer struct {
 	extractor extractor.DateExtractor
 	// targetMu serializes target-path resolution and the subsequent move/copy so
 	// parallel workers cannot pick the same duplicate name or overwrite each other.
-	targetMu sync.Mutex
+	// It also guards the caches below.
+	targetMu       sync.Mutex
+	targetDirNames map[string]map[string]struct{}
+	checkedDirs    map[string]struct{}
 }
 
 // NewFileOrganizer creates a new FileOrganizer.
@@ -205,48 +208,59 @@ func (fo *FileOrganizer) processFile(file FileInfo) {
 		return
 	}
 
-	// Lock around duplicate resolution and the move/copy itself.
-	fo.targetMu.Lock()
-	defer fo.targetMu.Unlock()
+	var organizedTarget string
+	func() {
+		// Lock around duplicate resolution and the move/copy itself, but not the
+		// per-file INFO log: logging is slow and would serialize all workers.
+		fo.targetMu.Lock()
+		defer fo.targetMu.Unlock()
 
-	if fo.fileExistsAtTarget(file.Path, targetPath) {
-		if err := fo.handleDuplicate(file, targetPath); err != nil {
-			fo.logger.Error("error handling duplicate", "path", file.Path, "error", err)
-			fo.stats.Add(statistics.FilesWithErrors)
-			fo.stats.AddError(file.Path, "duplicate_handling", err.Error())
-		}
-		return
-	}
-
-	targetDir := filepath.Dir(targetPath)
-	if err := fo.createDirectory(targetDir); err != nil {
-		fo.logger.Error("error creating target directory", "path", targetDir, "error", err)
-		fo.stats.Add(statistics.FilesWithErrors)
-		fo.stats.AddError(file.Path, "create_directory", err.Error())
-		return
-	}
-
-	if fo.config.Processing.MoveFiles {
-		if err := fo.moveFile(file.Path, targetPath); err != nil {
-			fo.logger.Error("error moving file", "source", file.Path, "target", targetPath, "error", err)
-			fo.stats.Add(statistics.FilesWithErrors)
-			fo.stats.AddError(file.Path, "move", err.Error())
+		if fo.targetOccupied(file.Path, targetPath) {
+			if err := fo.handleDuplicate(file, targetPath); err != nil {
+				fo.logger.Error("error handling duplicate", "path", file.Path, "error", err)
+				fo.stats.Add(statistics.FilesWithErrors)
+				fo.stats.AddError(file.Path, "duplicate_handling", err.Error())
+			}
 			return
 		}
-		fo.stats.Add(statistics.FilesMoved)
-	} else {
-		if err := fo.copyFile(file.Path, targetPath); err != nil {
-			fo.logger.Error("error copying file", "source", file.Path, "target", targetPath, "error", err)
+
+		targetDir := filepath.Dir(targetPath)
+		if err := fo.createDirectory(targetDir); err != nil {
+			fo.logger.Error("error creating target directory", "path", targetDir, "error", err)
 			fo.stats.Add(statistics.FilesWithErrors)
-			fo.stats.AddError(file.Path, "copy", err.Error())
+			fo.stats.AddError(file.Path, "create_directory", err.Error())
 			return
 		}
-		fo.stats.Add(statistics.FilesCopied)
-	}
 
+		if fo.config.Processing.MoveFiles {
+			if err := fo.moveFile(file.Path, targetPath); err != nil {
+				fo.forgetTargetDir(targetDir)
+				fo.logger.Error("error moving file", "source", file.Path, "target", targetPath, "error", err)
+				fo.stats.Add(statistics.FilesWithErrors)
+				fo.stats.AddError(file.Path, "move", err.Error())
+				return
+			}
+			fo.stats.Add(statistics.FilesMoved)
+		} else {
+			if err := fo.copyFile(file.Path, targetPath); err != nil {
+				fo.forgetTargetDir(targetDir)
+				fo.logger.Error("error copying file", "source", file.Path, "target", targetPath, "error", err)
+				fo.stats.Add(statistics.FilesWithErrors)
+				fo.stats.AddError(file.Path, "copy", err.Error())
+				return
+			}
+			fo.stats.Add(statistics.FilesCopied)
+		}
+		fo.markTarget(targetPath)
+		organizedTarget = targetPath
+	}()
+
+	if organizedTarget == "" {
+		return
+	}
 	fo.stats.Add(statistics.FilesOrganized)
 	fo.stats.AddBytes(file.Size)
-	fo.logger.Info("organized file", "source", file.Path, "target", targetPath)
+	fo.logger.Info("organized file", "source", file.Path, "target", organizedTarget)
 }
 
 // extractDate extracts the date and records which source it came from.
@@ -292,12 +306,22 @@ func (fo *FileOrganizer) handleDuplicate(file FileInfo, targetPath string) error
 		newTargetPath := fo.generateUniqueFilename(targetPath)
 		fo.logger.Info("renaming duplicate file", "source", file.Path, "target", newTargetPath)
 		fo.stats.Add(statistics.DuplicatesRenamed)
-		return fo.transferFile(file, newTargetPath)
+		if err := fo.transferFile(file, newTargetPath); err != nil {
+			fo.forgetTargetDir(filepath.Dir(newTargetPath))
+			return err
+		}
+		fo.markTarget(newTargetPath)
+		return nil
 
 	case "overwrite":
 		fo.logger.Info("overwriting duplicate file", "source", file.Path, "target", targetPath)
 		fo.stats.Add(statistics.DuplicatesReplaced)
-		return fo.transferFile(file, targetPath)
+		if err := fo.transferFile(file, targetPath); err != nil {
+			fo.forgetTargetDir(filepath.Dir(targetPath))
+			return err
+		}
+		fo.markTarget(targetPath)
+		return nil
 
 	default:
 		return fmt.Errorf("unknown duplicate handling strategy: %s", fo.config.Processing.DuplicateHandling)
@@ -325,7 +349,7 @@ func (fo *FileOrganizer) transferFile(file FileInfo, targetPath string) error {
 // generateUniqueFilename appends _1, _2, ... until a free name is found.
 // Callers must hold targetMu.
 func (fo *FileOrganizer) generateUniqueFilename(targetPath string) string {
-	if !fo.fileExists(targetPath) {
+	if !fo.targetOccupied("", targetPath) {
 		return targetPath
 	}
 
@@ -338,19 +362,69 @@ func (fo *FileOrganizer) generateUniqueFilename(targetPath string) string {
 	for {
 		newName := fmt.Sprintf("%s_%d%s", nameWithoutExt, counter, ext)
 		newPath := filepath.Join(dir, newName)
-		if !fo.fileExists(newPath) {
+		if !fo.targetOccupied("", newPath) {
 			return newPath
 		}
 		counter++
 	}
 }
 
-// fileExistsAtTarget reports whether the target path is occupied by another file.
-func (fo *FileOrganizer) fileExistsAtTarget(sourcePath, targetPath string) bool {
+// loadTargetDir returns the occupied file names in dir, reading the directory
+// once and caching the result (a missing directory is cached as empty).
+// Callers must hold targetMu.
+func (fo *FileOrganizer) loadTargetDir(dir string) (map[string]struct{}, error) {
+	if names, ok := fo.targetDirNames[dir]; ok {
+		return names, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if fo.targetDirNames == nil {
+		fo.targetDirNames = make(map[string]map[string]struct{})
+	}
+	names := make(map[string]struct{}, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() {
+			names[e.Name()] = struct{}{}
+		}
+	}
+	fo.targetDirNames[dir] = names
+	return names, nil
+}
+
+// targetOccupied reports whether targetPath is occupied by a file other than
+// sourcePath, using the per-directory name cache. Callers must hold targetMu.
+func (fo *FileOrganizer) targetOccupied(sourcePath, targetPath string) bool {
 	if sourcePath == targetPath {
 		return false
 	}
-	return fo.fileExists(targetPath)
+	names, err := fo.loadTargetDir(filepath.Dir(targetPath))
+	if err != nil {
+		return fo.fileExists(targetPath)
+	}
+	_, exists := names[filepath.Base(targetPath)]
+	return exists
+}
+
+// markTarget records a newly created target file in the name cache.
+// Callers must hold targetMu.
+func (fo *FileOrganizer) markTarget(targetPath string) {
+	dir := filepath.Dir(targetPath)
+	names, err := fo.loadTargetDir(dir)
+	if err != nil {
+		fo.forgetTargetDir(dir)
+		return
+	}
+	names[filepath.Base(targetPath)] = struct{}{}
+}
+
+// forgetTargetDir drops cached state for dir so the next check re-reads the disk.
+// Used on transfer errors, where the target may or may not exist.
+// Callers must hold targetMu.
+func (fo *FileOrganizer) forgetTargetDir(dir string) {
+	delete(fo.targetDirNames, dir)
+	delete(fo.checkedDirs, dir)
 }
 
 // fileExists checks if a file or directory exists at the given path.
@@ -360,22 +434,28 @@ func (fo *FileOrganizer) fileExists(path string) bool {
 }
 
 // createDirectory creates a directory and all necessary parents.
+// Callers must hold targetMu.
 func (fo *FileOrganizer) createDirectory(dir string) error {
+	if _, ok := fo.checkedDirs[dir]; ok {
+		return nil
+	}
 	info, err := os.Stat(dir)
 	if err == nil {
-		if info.IsDir() {
-			return nil
+		if !info.IsDir() {
+			return fmt.Errorf("path exists and is not a directory: %s", dir)
 		}
-		return fmt.Errorf("path exists and is not a directory: %s", dir)
-	}
-	if !errors.Is(err, os.ErrNotExist) {
+	} else if errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return err
+		}
+		fo.stats.Add(statistics.DirectoriesCreated)
+	} else {
 		return err
 	}
-
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return err
+	if fo.checkedDirs == nil {
+		fo.checkedDirs = make(map[string]struct{})
 	}
-	fo.stats.Add(statistics.DirectoriesCreated)
+	fo.checkedDirs[dir] = struct{}{}
 	return nil
 }
 
@@ -490,7 +570,7 @@ func (fo *FileOrganizer) processDryRunFile(file FileInfo) {
 	fo.targetMu.Lock()
 	defer fo.targetMu.Unlock()
 
-	if fo.fileExistsAtTarget(file.Path, targetPath) {
+	if fo.targetOccupied(file.Path, targetPath) {
 		fo.stats.Add(statistics.DuplicatesFound)
 		switch fo.config.Processing.DuplicateHandling {
 		case "skip":
@@ -499,11 +579,13 @@ func (fo *FileOrganizer) processDryRunFile(file FileInfo) {
 			fo.logger.Info("DRY-RUN: would skip duplicate", "path", file.Path, "existing", targetPath)
 		case "rename":
 			newTarget := fo.generateUniqueFilename(targetPath)
+			fo.markTarget(newTarget)
 			fo.stats.Add(statistics.DuplicatesRenamed)
 			fo.stats.Add(statistics.FilesOrganized)
 			fo.stats.AddBytes(file.Size)
 			fo.logger.Info("DRY-RUN: would "+action+" duplicate", "source", file.Path, "target", newTarget, "note", strings.TrimSpace(dateNote))
 		default:
+			fo.markTarget(targetPath)
 			fo.stats.Add(statistics.FilesOrganized)
 			fo.stats.AddBytes(file.Size)
 			fo.logger.Info("DRY-RUN: would overwrite", "source", file.Path, "target", targetPath, "note", strings.TrimSpace(dateNote))
@@ -511,6 +593,9 @@ func (fo *FileOrganizer) processDryRunFile(file FileInfo) {
 		return
 	}
 
+	if file.Path != targetPath {
+		fo.markTarget(targetPath)
+	}
 	fo.logger.Info("DRY-RUN: would "+action, "source", file.Path, "target", targetPath, "note", strings.TrimSpace(dateNote))
 	fo.stats.Add(statistics.FilesOrganized)
 	fo.stats.AddBytes(file.Size)
