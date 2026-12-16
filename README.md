@@ -5,7 +5,7 @@ A command-line tool that organizes photos into a date-based folder structure (`Y
 ## Features
 
 - Extracts dates from EXIF (`DateTimeOriginal`, `DateTimeDigitized`, `DateTime`), falls back to file modification time
-- Supports JPEG, PNG, TIFF and RAW formats (NEF, CR2, ARW, DNG, RAW)
+- Supports JPEG, PNG, TIFF and RAW formats (NEF, CR2, ARW, DNG)
 - Move or copy files
 - Configurable duplicate handling: `rename`, `skip`, `overwrite`
 - Skips already-organized date folders
