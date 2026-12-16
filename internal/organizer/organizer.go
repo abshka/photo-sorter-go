@@ -49,27 +49,39 @@ func NewFileOrganizer(cfg *config.Config, logger *slog.Logger, stats *statistics
 	}
 }
 
-// OrganizeFiles discovers and organizes files according to the configuration.
+// OrganizeFiles streams discovered files to workers and organizes them according to the configuration.
 func (fo *FileOrganizer) OrganizeFiles() error {
 	fo.logger.Info("starting file organization")
 
-	files, err := fo.discoverFiles()
-	if err != nil {
-		return fmt.Errorf("failed to discover files: %w", err)
+	worker := fo.processFile
+	if fo.config.Security.DryRun {
+		fo.logger.Info("running in dry-run mode, no files will be moved or modified")
+		worker = fo.processDryRunFile
 	}
 
-	if len(files) == 0 {
+	jobs := make(chan FileInfo)
+	var wg sync.WaitGroup
+	for i := 0; i < min(runtime.NumCPU(), maxWorkers); i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for file := range jobs {
+				worker(file)
+			}
+		}()
+	}
+
+	discoverErr := fo.walkFiles(func(file FileInfo) { jobs <- file })
+	close(jobs)
+	wg.Wait()
+	if discoverErr != nil {
+		return fmt.Errorf("failed to discover files: %w", discoverErr)
+	}
+
+	if found := fo.stats.Count(statistics.FilesFound); found == 0 {
 		fo.logger.Info("no media files found to organize")
 	} else {
-		fo.logger.Info("discovered media files", "count", len(files))
-		if fo.config.Security.DryRun {
-			fo.logger.Info("running in dry-run mode, no files will be moved or modified")
-			if err := fo.dryRunProcess(files); err != nil {
-				return err
-			}
-		} else if err := fo.processFiles(files); err != nil {
-			return err
-		}
+		fo.logger.Info("processed media files", "count", found)
 	}
 
 	if fo.config.Processing.ArchiveFinishedMonths {
@@ -93,9 +105,15 @@ func (fo *FileOrganizer) OrganizeFiles() error {
 // discoverFiles walks the source directory and collects files to process.
 func (fo *FileOrganizer) discoverFiles() ([]FileInfo, error) {
 	var files []FileInfo
+	err := fo.walkFiles(func(file FileInfo) { files = append(files, file) })
+	return files, err
+}
 
+// walkFiles calls emit for every supported file found under the source directory.
+func (fo *FileOrganizer) walkFiles(emit func(FileInfo)) error {
 	cleanSource := filepath.Clean(fo.config.SourceDirectory)
-	err := filepath.Walk(fo.config.SourceDirectory, func(path string, info os.FileInfo, err error) error {
+	found := 0
+	return filepath.Walk(fo.config.SourceDirectory, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			fo.logger.Warn("error accessing path", "path", path, "error", err)
 			return nil
@@ -121,28 +139,23 @@ func (fo *FileOrganizer) discoverFiles() ([]FileInfo, error) {
 			return nil
 		}
 
-		files = append(files, FileInfo{
+		found++
+		fo.stats.Add(statistics.FilesFound)
+		fo.stats.RecordFileType(strings.ToUpper(strings.TrimPrefix(ext, ".")))
+		emit(FileInfo{
 			Path:      path,
 			Size:      info.Size(),
 			ModTime:   info.ModTime(),
 			Extension: ext,
 		})
 
-		fo.stats.Add(statistics.FilesFound)
-		fo.stats.RecordFileType(strings.ToUpper(strings.TrimPrefix(ext, ".")))
-
-		if fo.config.Security.MaxFilesPerRun > 0 && len(files) >= fo.config.Security.MaxFilesPerRun {
+		if fo.config.Security.MaxFilesPerRun > 0 && found >= fo.config.Security.MaxFilesPerRun {
 			fo.logger.Warn("reached max files per run limit", "limit", fo.config.Security.MaxFilesPerRun)
 			return filepath.SkipAll
 		}
 
 		return nil
 	})
-	if err != nil {
-		return nil, err
-	}
-
-	return files, nil
 }
 
 // isAlreadyOrganized checks whether the directory matches the configured date layout.
@@ -167,43 +180,9 @@ func (fo *FileOrganizer) isSupportedFile(ext string) bool {
 	return fo.config.IsImageExtension(ext)
 }
 
-// processFiles organizes files using one worker per CPU.
-func (fo *FileOrganizer) processFiles(files []FileInfo) error {
-	runWorkers(files, fo.processFile)
-	return nil
-}
-
-// dryRunProcess simulates organizing files without changing the filesystem.
-func (fo *FileOrganizer) dryRunProcess(files []FileInfo) error {
-	runWorkers(files, fo.processDryRunFile)
-	return nil
-}
-
-func runWorkers(files []FileInfo, fn func(FileInfo)) {
-	numWorkers := min(runtime.NumCPU(), len(files))
-	if numWorkers < 1 {
-		numWorkers = 1
-	}
-
-	fileChan := make(chan FileInfo, len(files))
-	var wg sync.WaitGroup
-
-	for i := 0; i < numWorkers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for file := range fileChan {
-				fn(file)
-			}
-		}()
-	}
-
-	for _, file := range files {
-		fileChan <- file
-	}
-	close(fileChan)
-	wg.Wait()
-}
+// maxWorkers caps concurrency: EXIF parsing saturates memory bandwidth well
+// before very high core counts, and more workers only add CPU/GC pressure.
+const maxWorkers = 8
 
 // processFile processes a single file.
 func (fo *FileOrganizer) processFile(file FileInfo) {

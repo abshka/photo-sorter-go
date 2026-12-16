@@ -1,16 +1,27 @@
 package extractor
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rwcarlsen/goexif/exif"
 )
+
+// exifPrefixSize is how much of a file is read first for EXIF parsing. For TIFF
+// based formats goexif otherwise copies the whole file into memory.
+const exifPrefixSize = 512 << 10
+
+var exifBufPool = sync.Pool{New: func() any {
+	b := make([]byte, exifPrefixSize)
+	return &b
+}}
 
 // EXIFExtractor extracts dates from image files using EXIF metadata.
 type EXIFExtractor struct {
@@ -33,15 +44,15 @@ func (e *EXIFExtractor) ExtractDate(filePath string) (*ExtractedDate, error) {
 		return nil, fmt.Errorf("file type not supported by extractor: %s", filePath)
 	}
 
-	fileInfo, err := os.Stat(filePath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to stat file: %w", err)
-	}
-
 	if ed, err := e.extractWithGoExif(filePath); err == nil && ed != nil {
 		return ed, nil
 	} else {
 		e.logger.Debug("no EXIF date, using modification time", "file", filePath, "reason", err)
+	}
+
+	fileInfo, err := os.Stat(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to stat file: %w", err)
 	}
 
 	modTime := fileInfo.ModTime()
@@ -60,6 +71,8 @@ func (e *EXIFExtractor) SupportsFile(filePath string) bool {
 }
 
 // extractWithGoExif extracts the date using the rwcarlsen/goexif library.
+// It decodes from a buffered prefix of the file first (EXIF headers live at
+// the start) and falls back to reading the whole file when the prefix is not enough.
 func (e *EXIFExtractor) extractWithGoExif(filePath string) (*ExtractedDate, error) {
 	file, err := os.Open(filePath)
 	if err != nil {
@@ -67,7 +80,23 @@ func (e *EXIFExtractor) extractWithGoExif(filePath string) (*ExtractedDate, erro
 	}
 	defer file.Close()
 
-	x, err := exif.Decode(file)
+	bufp := exifBufPool.Get().(*[]byte)
+	n, _ := io.ReadFull(file, *bufp)
+	prefix := (*bufp)[:n]
+	ed, err := e.decodeExif(bytes.NewReader(prefix), filePath)
+	exifBufPool.Put(bufp)
+	if err == nil {
+		return ed, nil
+	}
+
+	if _, seekErr := file.Seek(0, io.SeekStart); seekErr != nil {
+		return nil, fmt.Errorf("failed to decode EXIF: %w", err)
+	}
+	return e.decodeExif(file, filePath)
+}
+
+func (e *EXIFExtractor) decodeExif(r io.ReadSeeker, filePath string) (*ExtractedDate, error) {
+	x, err := exif.Decode(r)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode EXIF: %w", err)
 	}
