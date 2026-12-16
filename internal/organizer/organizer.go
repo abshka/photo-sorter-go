@@ -42,7 +42,7 @@ type FileOrganizer struct {
 // NewFileOrganizer creates a new FileOrganizer.
 func NewFileOrganizer(cfg *config.Config, logger *slog.Logger, stats *statistics.Statistics, ex extractor.DateExtractor) *FileOrganizer {
 	if logger == nil {
-		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+		logger = slog.New(slog.DiscardHandler)
 	}
 	return &FileOrganizer{
 		config:    cfg,
@@ -64,14 +64,12 @@ func (fo *FileOrganizer) OrganizeFiles() error {
 
 	jobs := make(chan FileInfo)
 	var wg sync.WaitGroup
-	for i := 0; i < min(runtime.NumCPU(), maxWorkers); i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range min(runtime.NumCPU(), maxWorkers) {
+		wg.Go(func() {
 			for file := range jobs {
 				worker(file)
 			}
-		}()
+		})
 	}
 
 	discoverErr := fo.walkFiles(func(file FileInfo) { jobs <- file })
@@ -116,13 +114,13 @@ func (fo *FileOrganizer) discoverFiles() ([]FileInfo, error) {
 func (fo *FileOrganizer) walkFiles(emit func(FileInfo)) error {
 	cleanSource := filepath.Clean(fo.config.SourceDirectory)
 	found := 0
-	return filepath.Walk(fo.config.SourceDirectory, func(path string, info os.FileInfo, err error) error {
+	return filepath.WalkDir(fo.config.SourceDirectory, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			fo.logger.Warn("error accessing path", "path", path, "error", err)
 			return nil
 		}
 
-		if info.IsDir() {
+		if d.IsDir() {
 			if fo.config.Processing.TopLevelOnly && filepath.Clean(path) != cleanSource {
 				fo.logger.Debug("skipping subdirectory (top_level_only)", "path", path)
 				return filepath.SkipDir
@@ -139,6 +137,12 @@ func (fo *FileOrganizer) walkFiles(emit func(FileInfo)) error {
 
 		ext := strings.ToLower(filepath.Ext(path))
 		if !fo.isSupportedFile(ext) {
+			return nil
+		}
+
+		info, err := d.Info()
+		if err != nil {
+			fo.logger.Warn("error reading file info", "path", path, "error", err)
 			return nil
 		}
 
@@ -205,6 +209,12 @@ func (fo *FileOrganizer) processFile(file FileInfo) {
 		fo.logger.Error("error generating target path", "path", file.Path, "error", err)
 		fo.stats.Add(statistics.FilesWithErrors)
 		fo.stats.AddError(file.Path, "target_path", err.Error())
+		return
+	}
+
+	if samePath(file.Path, targetPath) {
+		fo.stats.Add(statistics.FilesSkipped)
+		fo.logger.Debug("file already at target path, skipping", "path", file.Path)
 		return
 	}
 
@@ -369,6 +379,23 @@ func (fo *FileOrganizer) generateUniqueFilename(targetPath string) string {
 	}
 }
 
+// normalizeName folds filenames on Windows so the targetDirNames cache
+// matches NTFS/FAT case-insensitive semantics.
+func normalizeName(name string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(name)
+	}
+	return name
+}
+
+func samePath(a, b string) bool {
+	ca, cb := filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
+
 // loadTargetDir returns the occupied file names in dir, reading the directory
 // once and caching the result (a missing directory is cached as empty).
 // Callers must hold targetMu.
@@ -386,7 +413,7 @@ func (fo *FileOrganizer) loadTargetDir(dir string) (map[string]struct{}, error) 
 	names := make(map[string]struct{}, len(entries))
 	for _, e := range entries {
 		if !e.IsDir() {
-			names[e.Name()] = struct{}{}
+			names[normalizeName(e.Name())] = struct{}{}
 		}
 	}
 	fo.targetDirNames[dir] = names
@@ -396,14 +423,14 @@ func (fo *FileOrganizer) loadTargetDir(dir string) (map[string]struct{}, error) 
 // targetOccupied reports whether targetPath is occupied by a file other than
 // sourcePath, using the per-directory name cache. Callers must hold targetMu.
 func (fo *FileOrganizer) targetOccupied(sourcePath, targetPath string) bool {
-	if sourcePath == targetPath {
+	if samePath(sourcePath, targetPath) {
 		return false
 	}
 	names, err := fo.loadTargetDir(filepath.Dir(targetPath))
 	if err != nil {
 		return fo.fileExists(targetPath)
 	}
-	_, exists := names[filepath.Base(targetPath)]
+	_, exists := names[normalizeName(filepath.Base(targetPath))]
 	return exists
 }
 
@@ -416,7 +443,7 @@ func (fo *FileOrganizer) markTarget(targetPath string) {
 		fo.forgetTargetDir(dir)
 		return
 	}
-	names[filepath.Base(targetPath)] = struct{}{}
+	names[normalizeName(filepath.Base(targetPath))] = struct{}{}
 }
 
 // forgetTargetDir drops cached state for dir so the next check re-reads the disk.
@@ -555,6 +582,12 @@ func (fo *FileOrganizer) processDryRunFile(file FileInfo) {
 		fo.logger.Error("DRY-RUN: error generating target path", "path", file.Path, "error", err)
 		fo.stats.Add(statistics.FilesWithErrors)
 		fo.stats.AddError(file.Path, "target_path", err.Error())
+		return
+	}
+
+	if samePath(file.Path, targetPath) {
+		fo.stats.Add(statistics.FilesSkipped)
+		fo.logger.Debug("DRY-RUN: file already at target path, skipping", "path", file.Path)
 		return
 	}
 

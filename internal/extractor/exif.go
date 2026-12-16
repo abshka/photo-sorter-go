@@ -2,7 +2,6 @@ package extractor
 
 import (
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -20,7 +19,7 @@ type EXIFExtractor struct {
 // NewEXIFExtractor returns a new EXIFExtractor. A nil logger discards logs.
 func NewEXIFExtractor(logger *slog.Logger) *EXIFExtractor {
 	if logger == nil {
-		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+		logger = slog.New(slog.DiscardHandler)
 	}
 	return &EXIFExtractor{logger: logger}
 }
@@ -48,11 +47,6 @@ func (e *EXIFExtractor) ExtractDate(filePath string) (*ExtractedDate, error) {
 	return &ExtractedDate{Date: modTime, Source: DateSourceFileModTime}, nil
 }
 
-var supportedExts = map[string]struct{}{
-	".jpg": {}, ".jpeg": {}, ".png": {}, ".tiff": {}, ".tif": {},
-	".cr2": {}, ".nef": {}, ".arw": {}, ".dng": {}, ".raw": {},
-}
-
 var formatByExt = map[string]imagemeta.ImageFormat{
 	".jpg":  imagemeta.JPEG,
 	".jpeg": imagemeta.JPEG,
@@ -67,7 +61,7 @@ var formatByExt = map[string]imagemeta.ImageFormat{
 
 // SupportsFile reports whether the file is supported by this extractor.
 func (e *EXIFExtractor) SupportsFile(filePath string) bool {
-	_, ok := supportedExts[strings.ToLower(filepath.Ext(filePath))]
+	_, ok := formatByExt[strings.ToLower(filepath.Ext(filePath))]
 	return ok
 }
 
@@ -106,8 +100,11 @@ func (e *EXIFExtractor) extractWithImagemeta(filePath string) (*ExtractedDate, e
 		ImageFormat: format,
 		Sources:     imagemeta.EXIF,
 		ShouldHandleTag: func(ti imagemeta.TagInfo) bool {
+			if ti.Source != imagemeta.EXIF || !strings.HasPrefix(ti.Namespace, "IFD0") {
+				return false
+			}
 			_, ok := exifDateTags[ti.Tag]
-			return ti.Source == imagemeta.EXIF && ok
+			return ok
 		},
 		HandleTag: func(ti imagemeta.TagInfo) error {
 			if s, ok := ti.Value.(string); ok {

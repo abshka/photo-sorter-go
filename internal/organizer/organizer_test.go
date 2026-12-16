@@ -270,7 +270,8 @@ func TestDryRunSameRunDuplicateRenamesSecond(t *testing.T) {
 
 func TestArchiveFinishedMonths(t *testing.T) {
 	root := t.TempDir()
-	mustWriteFile(t, filepath.Join(root, "2023", "05", "06", "a.jpg"), "may-photo", time.Time{})
+	wantMod := time.Date(2023, 5, 6, 14, 30, 0, 0, time.Local)
+	mustWriteFile(t, filepath.Join(root, "2023", "05", "06", "a.jpg"), "may-photo", wantMod)
 	mustWriteFile(t, filepath.Join(root, "2023", "06", "07", "c.jpg"), "june-photo", time.Time{})
 
 	now := time.Date(2023, 6, 15, 0, 0, 0, 0, time.UTC)
@@ -295,6 +296,9 @@ func TestArchiveFinishedMonths(t *testing.T) {
 	defer zr.Close()
 	if len(zr.File) != 1 || zr.File[0].Name != "06/a.jpg" {
 		t.Fatalf("unexpected zip entries: %v", zr.File)
+	}
+	if zr.File[0].Modified.Year() != 2023 || zr.File[0].Modified.Month() != time.May || zr.File[0].Modified.Day() != 6 {
+		t.Fatalf("zip entry mtime = %v, want 2023-05-06", zr.File[0].Modified)
 	}
 	rc, _ := zr.File[0].Open()
 	b, _ := io.ReadAll(rc)
@@ -343,5 +347,47 @@ func TestOrganizeArchivesFinishedMonthsWhenEnabled(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "2020", "01.zip")); err != nil {
 		t.Fatalf("expected 2020/01.zip: %v", err)
+	}
+}
+
+func TestSkipSelfWhenAlreadyAtTarget(t *testing.T) {
+	root := t.TempDir()
+	mtime := time.Date(2024, 5, 6, 12, 0, 0, 0, time.Local)
+	inPlace := filepath.Join(root, "2024", "05", "06", "a.jpg")
+	mustWriteFile(t, inPlace, "photo", mtime)
+
+	org, _, stats := newTestOrganizer(t, root, func(c *config.Config) {
+		c.Processing.SkipOrganized = false
+		c.Processing.MoveFiles = false
+	})
+	if err := org.OrganizeFiles(); err != nil {
+		t.Fatal(err)
+	}
+	if stats.Count(statistics.FilesSkipped) != 1 || stats.Count(statistics.FilesOrganized) != 0 {
+		t.Fatalf("expected 1 skipped and 0 organized, got skipped=%d organized=%d",
+			stats.Count(statistics.FilesSkipped), stats.Count(statistics.FilesOrganized))
+	}
+}
+
+func TestCaseInsensitiveDuplicateRename(t *testing.T) {
+	root := t.TempDir()
+	mtime := time.Date(2024, 5, 6, 12, 0, 0, 0, time.Local)
+	existing := filepath.Join(root, "2024", "05", "06", "photo.JPG")
+	mustWriteFile(t, existing, "existing", time.Time{})
+	mustWriteFile(t, filepath.Join(root, "photo.jpg"), "incoming", mtime)
+
+	org, _, stats := newTestOrganizer(t, root, func(c *config.Config) {
+		c.Processing.DuplicateHandling = "rename"
+	})
+	if err := org.OrganizeFiles(); err != nil {
+		t.Fatal(err)
+	}
+
+	b, err := os.ReadFile(existing)
+	if err != nil || string(b) != "existing" {
+		t.Fatalf("existing file altered: content=%q err=%v", b, err)
+	}
+	if stats.Count(statistics.DuplicatesRenamed) != 1 {
+		t.Fatalf("DuplicatesRenamed = %d, want 1", stats.Count(statistics.DuplicatesRenamed))
 	}
 }

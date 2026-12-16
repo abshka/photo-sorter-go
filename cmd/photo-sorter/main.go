@@ -80,7 +80,7 @@ Flags:
 // run dispatches the command line. Common flags may appear before or after a subcommand.
 func run(args []string) error {
 	for _, a := range args {
-		if a == "-h" || a == "--help" || a == "-help" || a == "help" {
+		if a == "-h" || a == "--help" || a == "-help" {
 			printHelp(os.Stdout)
 			return nil
 		}
@@ -206,7 +206,7 @@ func runTestExif(filePath string) error {
 
 	fmt.Printf("Testing EXIF extraction for: %s\n", filePath)
 
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	log := slog.New(slog.DiscardHandler)
 	dateExtractor := extractor.NewEXIFExtractor(log)
 
 	extracted, err := dateExtractor.ExtractDate(filePath)

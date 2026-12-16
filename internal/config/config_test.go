@@ -6,21 +6,9 @@ import (
 	"testing"
 )
 
-func chdir(t *testing.T, dir string) {
-	t.Helper()
-	old, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chdir(dir); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(old) })
-}
-
 func isolateConfigSearch(t *testing.T) {
 	t.Helper()
-	chdir(t, t.TempDir())
+	t.Chdir(t.TempDir())
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -155,5 +143,33 @@ func TestValidateRejectsBadValues(t *testing.T) {
 	cfg.Logging.Level = "loud"
 	if err := cfg.Validate(); err == nil {
 		t.Error("expected invalid log level error")
+	}
+}
+
+func TestValidateExpandsTildeAndEnv(t *testing.T) {
+	home := t.TempDir()
+	sub := filepath.Join(home, "pics")
+	if err := os.MkdirAll(sub, 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("MY_PHOTOS_DIR", sub)
+
+	cfg := DefaultConfig()
+	cfg.SourceDirectory = filepath.Join("~", "pics")
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate(~) error = %v", err)
+	}
+	if cfg.SourceDirectory != sub {
+		t.Fatalf("SourceDirectory = %q, want %q", cfg.SourceDirectory, sub)
+	}
+
+	cfg.SourceDirectory = "$MY_PHOTOS_DIR"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("Validate($VAR) error = %v", err)
+	}
+	if cfg.SourceDirectory != sub {
+		t.Fatalf("SourceDirectory = %q, want %q", cfg.SourceDirectory, sub)
 	}
 }

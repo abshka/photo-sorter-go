@@ -16,14 +16,7 @@ func isolate(t *testing.T) {
 	t.Helper()
 	resetFlags(t)
 	t.Cleanup(func() { resetFlags(t) })
-	oldWd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chdir(t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(oldWd) })
+	t.Chdir(t.TempDir())
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)

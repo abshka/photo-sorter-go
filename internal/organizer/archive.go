@@ -123,10 +123,17 @@ func zipFolder(srcDir, zipPath string) error {
 			return err
 		}
 		// Photos are already compressed; Store avoids wasting CPU on Deflate.
-		w, err := zw.CreateHeader(&zip.FileHeader{
-			Name:   filepath.ToSlash(rel),
-			Method: zip.Store,
-		})
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		hdr, err := zip.FileInfoHeader(info)
+		if err != nil {
+			return err
+		}
+		hdr.Name = filepath.ToSlash(rel)
+		hdr.Method = zip.Store
+		w, err := zw.CreateHeader(hdr)
 		if err != nil {
 			return err
 		}

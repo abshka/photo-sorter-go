@@ -56,7 +56,7 @@ func DefaultConfig() *Config {
 		DateFormat: "2006/01/02",
 		SupportedExtensions: []string{
 			".jpg", ".jpeg", ".png", ".tiff", ".tif",
-			".cr2", ".nef", ".arw", ".dng", ".raw",
+			".cr2", ".nef", ".arw", ".dng",
 		},
 		Processing: ProcessingConfig{
 			MoveFiles:             true,
@@ -224,14 +224,18 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("source_directory is required")
 	}
 
-	if !isValidPath(c.SourceDirectory) {
+	if expanded, ok := expandDirPath(c.SourceDirectory); !ok {
 		return fmt.Errorf("source_directory does not exist or is not accessible: %s", c.SourceDirectory)
+	} else {
+		c.SourceDirectory = expanded
 	}
 
 	if c.TargetDirectory != nil && *c.TargetDirectory != "" {
-		if !isValidPath(*c.TargetDirectory) {
+		expanded, ok := expandDirPath(*c.TargetDirectory)
+		if !ok {
 			return fmt.Errorf("target_directory does not exist or is not accessible: %s", *c.TargetDirectory)
 		}
+		*c.TargetDirectory = expanded
 	}
 
 	if c.DateFormat == "" {
@@ -283,23 +287,27 @@ func (c *Config) IsImageExtension(ext string) bool {
 	return slices.Contains(c.SupportedExtensions, ext)
 }
 
-// IsValidPath reports whether the given path exists and is a directory.
-func isValidPath(path string) bool {
+// expandDirPath expands environment variables and leading "~" and verifies that
+// the resulting path exists and is a directory.
+func expandDirPath(path string) (string, bool) {
 	if path == "" {
-		return false
+		return "", false
 	}
 
 	expandedPath := os.ExpandEnv(path)
 	if strings.HasPrefix(expandedPath, "~") {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return false
+			return "", false
 		}
 		expandedPath = filepath.Join(home, expandedPath[1:])
 	}
 
 	stat, err := os.Stat(expandedPath)
-	return err == nil && stat.IsDir()
+	if err != nil || !stat.IsDir() {
+		return "", false
+	}
+	return expandedPath, true
 }
 
 // normalizeExtensions returns a normalized slice of file extensions.
