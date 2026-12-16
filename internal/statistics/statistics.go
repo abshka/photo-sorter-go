@@ -2,45 +2,34 @@ package statistics
 
 import (
 	"fmt"
+	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
-// Statistics contains all statistics for the photo sorting operation.
-type Statistics struct {
-	TotalFilesFound     int64
-	TotalFilesProcessed int64
-	FilesOrganized      int64
-	FilesMoved          int64
-	FilesCopied         int64
-	FilesSkipped        int64
-	FilesWithErrors     int64
-	FilesWithoutDates   int64
+// Counter identifies a numeric statistic tracked during a run.
+type Counter int
 
-	DuplicatesFound    int64
-	DuplicatesRenamed  int64
-	DuplicatesSkipped  int64
-	DuplicatesReplaced int64
-
-	StartTime       time.Time
-	EndTime         time.Time
-	Duration        time.Duration
-	FilesPerSecond  float64
-	BytesProcessed  int64
-	AverageFileSize int64
-
-	DirectoriesCreated int64
-	DirectoriesScanned int64
-
-	Errors []StatError
-
-	mutex sync.RWMutex
-
-	FileTypeStats map[string]int64
-
-	DateExtractionStats DateExtractionStats
-}
+const (
+	FilesFound Counter = iota
+	FilesProcessed
+	FilesOrganized
+	FilesMoved
+	FilesCopied
+	FilesSkipped
+	FilesWithErrors
+	FilesWithoutDates
+	DuplicatesFound
+	DuplicatesRenamed
+	DuplicatesSkipped
+	DuplicatesReplaced
+	DirectoriesCreated
+	DirectoriesScanned
+	DateFromEXIF
+	DateFromModTime
+	DateExtractionErrors
+	numCounters
+)
 
 // StatError represents an error that occurred during processing.
 type StatError struct {
@@ -50,160 +39,99 @@ type StatError struct {
 	Timestamp time.Time
 }
 
-// DateExtractionStats contains statistics about date extraction methods.
-type DateExtractionStats struct {
-	FromEXIF         int64
-	FromModTime      int64
-	ExtractionErrors int64
+// Statistics collects counters, timing and errors for the photo sorting operation.
+type Statistics struct {
+	mu             sync.RWMutex
+	counters       [numCounters]int64
+	bytesProcessed int64
+	fileTypes      map[string]int64
+	errors         []StatError
+
+	startTime       time.Time
+	endTime         time.Time
+	duration        time.Duration
+	filesPerSecond  float64
+	averageFileSize int64
 }
 
 // NewStatistics returns a new Statistics instance.
 func NewStatistics() *Statistics {
 	return &Statistics{
-		StartTime:     time.Now(),
-		FileTypeStats: make(map[string]int64),
-		Errors:        make([]StatError, 0),
+		fileTypes: make(map[string]int64),
+		startTime: time.Now(),
 	}
 }
 
-// IncrementFilesFound increases the count of found files by 1.
-func (s *Statistics) IncrementFilesFound() {
-	atomic.AddInt64(&s.TotalFilesFound, 1)
+// Add increments the given counter by 1.
+func (s *Statistics) Add(c Counter) {
+	s.mu.Lock()
+	s.counters[c]++
+	s.mu.Unlock()
 }
 
-// IncrementFilesProcessed increases the count of processed files by 1.
-func (s *Statistics) IncrementFilesProcessed() {
-	atomic.AddInt64(&s.TotalFilesProcessed, 1)
+// Count returns the current value of the given counter.
+func (s *Statistics) Count(c Counter) int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.counters[c]
 }
 
-// IncrementFilesOrganized increases the count of organized files by 1.
-func (s *Statistics) IncrementFilesOrganized() {
-	atomic.AddInt64(&s.FilesOrganized, 1)
+// AddBytes adds n to the total number of bytes processed.
+func (s *Statistics) AddBytes(n int64) {
+	s.mu.Lock()
+	s.bytesProcessed += n
+	s.mu.Unlock()
 }
 
-// IncrementFilesMoved increases the count of moved files by 1.
-func (s *Statistics) IncrementFilesMoved() {
-	atomic.AddInt64(&s.FilesMoved, 1)
-}
-
-// IncrementFilesCopied increases the count of copied files by 1.
-func (s *Statistics) IncrementFilesCopied() {
-	atomic.AddInt64(&s.FilesCopied, 1)
-}
-
-// IncrementFilesSkipped increases the count of skipped files by 1.
-func (s *Statistics) IncrementFilesSkipped() {
-	atomic.AddInt64(&s.FilesSkipped, 1)
-}
-
-// IncrementFilesWithErrors increases the count of files with errors by 1.
-func (s *Statistics) IncrementFilesWithErrors() {
-	atomic.AddInt64(&s.FilesWithErrors, 1)
-}
-
-// IncrementFilesWithoutDates increases the count of files without dates by 1.
-func (s *Statistics) IncrementFilesWithoutDates() {
-	atomic.AddInt64(&s.FilesWithoutDates, 1)
-}
-
-// IncrementDuplicatesFound increases the count of found duplicates by 1.
-func (s *Statistics) IncrementDuplicatesFound() {
-	atomic.AddInt64(&s.DuplicatesFound, 1)
-}
-
-// IncrementDuplicatesRenamed increases the count of renamed duplicates by 1.
-func (s *Statistics) IncrementDuplicatesRenamed() {
-	atomic.AddInt64(&s.DuplicatesRenamed, 1)
-}
-
-// IncrementDuplicatesSkipped increases the count of skipped duplicates by 1.
-func (s *Statistics) IncrementDuplicatesSkipped() {
-	atomic.AddInt64(&s.DuplicatesSkipped, 1)
-}
-
-// IncrementDuplicatesReplaced increases the count of replaced duplicates by 1.
-func (s *Statistics) IncrementDuplicatesReplaced() {
-	atomic.AddInt64(&s.DuplicatesReplaced, 1)
-}
-
-// IncrementDirectoriesCreated increases the count of created directories by 1.
-func (s *Statistics) IncrementDirectoriesCreated() {
-	atomic.AddInt64(&s.DirectoriesCreated, 1)
-}
-
-// IncrementDirectoriesScanned increases the count of scanned directories by 1.
-func (s *Statistics) IncrementDirectoriesScanned() {
-	atomic.AddInt64(&s.DirectoriesScanned, 1)
-}
-
-// IncrementDateFromEXIF increases the count of dates extracted from EXIF by 1.
-func (s *Statistics) IncrementDateFromEXIF() {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	s.DateExtractionStats.FromEXIF++
-}
-
-// IncrementDateFromModTime increases the count of dates extracted from modification time by 1.
-func (s *Statistics) IncrementDateFromModTime() {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	s.DateExtractionStats.FromModTime++
-}
-
-// IncrementDateExtractionErrors increases the count of date extraction errors by 1.
-func (s *Statistics) IncrementDateExtractionErrors() {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	s.DateExtractionStats.ExtractionErrors++
-}
-
-// IncrementFileType increases the count for a specific file type by 1.
-func (s *Statistics) IncrementFileType(fileType string) {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-	s.FileTypeStats[fileType]++
-}
-
-// AddBytesProcessed adds the given number of bytes to the total bytes processed.
-func (s *Statistics) AddBytesProcessed(bytes int64) {
-	atomic.AddInt64(&s.BytesProcessed, bytes)
-}
-
-// Finalize calculates final statistics such as duration, files per second, and average file size.
-func (s *Statistics) Finalize() {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-
-	s.EndTime = time.Now()
-	s.Duration = s.EndTime.Sub(s.StartTime)
-
-	totalProcessed := atomic.LoadInt64(&s.TotalFilesProcessed)
-	bytesProcessed := atomic.LoadInt64(&s.BytesProcessed)
-
-	if s.Duration.Seconds() > 0 {
-		s.FilesPerSecond = float64(totalProcessed) / s.Duration.Seconds()
-	}
-
-	if totalProcessed > 0 {
-		s.AverageFileSize = bytesProcessed / totalProcessed
-	}
+// RecordFileType counts one file of the given extension.
+func (s *Statistics) RecordFileType(ext string) {
+	s.mu.Lock()
+	s.fileTypes[ext]++
+	s.mu.Unlock()
 }
 
 // AddError records an error that occurred during processing.
 func (s *Statistics) AddError(filePath, operation, errorMsg string) {
-	s.mutex.Lock()
-	defer s.mutex.Unlock()
-
-	s.Errors = append(s.Errors, StatError{
+	s.mu.Lock()
+	s.errors = append(s.errors, StatError{
 		FilePath:  filePath,
 		Operation: operation,
 		Error:     errorMsg,
 		Timestamp: time.Now(),
 	})
+	s.mu.Unlock()
+}
+
+// ErrorCount returns the number of recorded errors.
+func (s *Statistics) ErrorCount() int64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return int64(len(s.errors))
+}
+
+// Finalize calculates duration, files per second and average file size.
+func (s *Statistics) Finalize() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.endTime = time.Now()
+	s.duration = s.endTime.Sub(s.startTime)
+	if secs := s.duration.Seconds(); secs > 0 {
+		s.filesPerSecond = float64(s.counters[FilesProcessed]) / secs
+	}
+	if processed := s.counters[FilesProcessed]; processed > 0 {
+		s.averageFileSize = s.bytesProcessed / processed
+	}
 }
 
 // GetSummary returns a formatted summary of all statistics.
 func (s *Statistics) GetSummary() string {
+	s.mu.RLock()
+	c := s.counters
+	duration, fps := s.duration, s.filesPerSecond
+	bytesProcessed, avgSize := s.bytesProcessed, s.averageFileSize
+	s.mu.RUnlock()
+
 	return fmt.Sprintf(`Photo Sorter Statistics Summary:
 
 Files:
@@ -236,58 +164,69 @@ Date Extraction:
 Directories:
 		Created: %d
 		Scanned: %d`,
-		atomic.LoadInt64(&s.TotalFilesFound),
-		atomic.LoadInt64(&s.TotalFilesProcessed),
-		atomic.LoadInt64(&s.FilesOrganized),
-		atomic.LoadInt64(&s.FilesMoved),
-		atomic.LoadInt64(&s.FilesCopied),
-		atomic.LoadInt64(&s.FilesSkipped),
-		atomic.LoadInt64(&s.FilesWithErrors),
-		atomic.LoadInt64(&s.FilesWithoutDates),
-		atomic.LoadInt64(&s.DuplicatesFound),
-		atomic.LoadInt64(&s.DuplicatesRenamed),
-		atomic.LoadInt64(&s.DuplicatesSkipped),
-		atomic.LoadInt64(&s.DuplicatesReplaced),
-		s.Duration,
-		s.FilesPerSecond,
-		formatBytes(atomic.LoadInt64(&s.BytesProcessed)),
-		formatBytes(s.AverageFileSize),
-		s.DateExtractionStats.FromEXIF,
-		s.DateExtractionStats.FromModTime,
-		s.DateExtractionStats.ExtractionErrors,
-		atomic.LoadInt64(&s.DirectoriesCreated),
-		atomic.LoadInt64(&s.DirectoriesScanned))
+		c[FilesFound],
+		c[FilesProcessed],
+		c[FilesOrganized],
+		c[FilesMoved],
+		c[FilesCopied],
+		c[FilesSkipped],
+		c[FilesWithErrors],
+		c[FilesWithoutDates],
+		c[DuplicatesFound],
+		c[DuplicatesRenamed],
+		c[DuplicatesSkipped],
+		c[DuplicatesReplaced],
+		duration,
+		fps,
+		formatBytes(bytesProcessed),
+		formatBytes(avgSize),
+		c[DateFromEXIF],
+		c[DateFromModTime],
+		c[DateExtractionErrors],
+		c[DirectoriesCreated],
+		c[DirectoriesScanned])
 }
 
 // GetFileTypeBreakdown returns a formatted breakdown of file types processed.
 func (s *Statistics) GetFileTypeBreakdown() string {
-	s.mutex.RLock()
-	defer s.mutex.RUnlock()
+	s.mu.RLock()
+	fileTypes := make(map[string]int64, len(s.fileTypes))
+	for k, v := range s.fileTypes {
+		fileTypes[k] = v
+	}
+	s.mu.RUnlock()
 
-	if len(s.FileTypeStats) == 0 {
+	if len(fileTypes) == 0 {
 		return "No file type statistics available"
 	}
 
+	keys := make([]string, 0, len(fileTypes))
+	for k := range fileTypes {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+
 	result := "File Type Breakdown:\n"
-	for fileType, count := range s.FileTypeStats {
-		result += fmt.Sprintf("  %s: %d\n", fileType, count)
+	for _, k := range keys {
+		result += fmt.Sprintf("  %s: %d\n", k, fileTypes[k])
 	}
 	return result
 }
 
 // GetErrorSummary returns a summary of errors that occurred during processing.
 func (s *Statistics) GetErrorSummary() string {
-	s.mutex.RLock()
-	defer s.mutex.RUnlock()
+	s.mu.RLock()
+	errs := slices.Clone(s.errors)
+	s.mu.RUnlock()
 
-	if len(s.Errors) == 0 {
+	if len(errs) == 0 {
 		return "No errors occurred during processing"
 	}
 
-	result := fmt.Sprintf("Errors (%d total):\n", len(s.Errors))
-	for i, err := range s.Errors {
+	result := fmt.Sprintf("Errors (%d total):\n", len(errs))
+	for i, err := range errs {
 		if i >= 10 {
-			result += fmt.Sprintf("  ... and %d more errors\n", len(s.Errors)-10)
+			result += fmt.Sprintf("  ... and %d more errors\n", len(errs)-10)
 			break
 		}
 		result += fmt.Sprintf("  [%s] %s: %s - %s\n",
@@ -311,11 +250,4 @@ func formatBytes(bytes int64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.1f %cB", float64(bytes)/float64(div), "KMGTPE"[exp])
-}
-
-// GetFilesWithErrors returns the total number of files with errors.
-func (s *Statistics) GetFilesWithErrors() int64 {
-	s.mutex.RLock()
-	defer s.mutex.RUnlock()
-	return int64(len(s.Errors))
 }

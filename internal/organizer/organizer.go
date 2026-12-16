@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -13,8 +15,6 @@ import (
 	"photo-sorter-go/internal/config"
 	"photo-sorter-go/internal/extractor"
 	"photo-sorter-go/internal/statistics"
-
-	"github.com/sirupsen/logrus"
 )
 
 // FileInfo represents a media file to be processed.
@@ -28,30 +28,30 @@ type FileInfo struct {
 // FileOrganizer organizes media files by date.
 type FileOrganizer struct {
 	config    *config.Config
-	logger    *logrus.Logger
+	logger    *slog.Logger
 	stats     *statistics.Statistics
 	extractor extractor.DateExtractor
-	workers   int
 	// targetMu serializes target-path resolution and the subsequent move/copy so
 	// parallel workers cannot pick the same duplicate name or overwrite each other.
 	targetMu sync.Mutex
 }
 
 // NewFileOrganizer creates a new FileOrganizer.
-func NewFileOrganizer(cfg *config.Config, logger *logrus.Logger, stats *statistics.Statistics, ex extractor.DateExtractor) *FileOrganizer {
+func NewFileOrganizer(cfg *config.Config, logger *slog.Logger, stats *statistics.Statistics, ex extractor.DateExtractor) *FileOrganizer {
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
 	return &FileOrganizer{
 		config:    cfg,
 		logger:    logger,
 		stats:     stats,
 		extractor: ex,
-		workers:   cfg.Performance.WorkerThreads,
 	}
 }
 
 // OrganizeFiles discovers and organizes files according to the configuration.
 func (fo *FileOrganizer) OrganizeFiles() error {
-	fo.logger.Info("Starting file organization process")
-	fo.stats.StartTime = time.Now()
+	fo.logger.Info("starting file organization")
 
 	files, err := fo.discoverFiles()
 	if err != nil {
@@ -59,11 +59,11 @@ func (fo *FileOrganizer) OrganizeFiles() error {
 	}
 
 	if len(files) == 0 {
-		fo.logger.Info("No media files found to organize")
+		fo.logger.Info("no media files found to organize")
 	} else {
-		fo.logger.Infof("Found %d media files to process", len(files))
+		fo.logger.Info("discovered media files", "count", len(files))
 		if fo.config.Security.DryRun {
-			fo.logger.Info("Running in dry-run mode - no files will be moved or modified")
+			fo.logger.Info("running in dry-run mode, no files will be moved or modified")
 			if err := fo.dryRunProcess(files); err != nil {
 				return err
 			}
@@ -80,9 +80,9 @@ func (fo *FileOrganizer) OrganizeFiles() error {
 			fo.logger,
 		)
 		if err != nil {
-			fo.logger.Warnf("Archiving finished months failed: %v", err)
+			fo.logger.Warn("archiving finished months failed", "error", err)
 		} else if archived > 0 && !fo.config.Security.DryRun {
-			fo.logger.Infof("Archived %d finished month folder(s)", archived)
+			fo.logger.Info("archived finished month folders", "count", archived)
 		}
 	}
 
@@ -97,20 +97,20 @@ func (fo *FileOrganizer) discoverFiles() ([]FileInfo, error) {
 	cleanSource := filepath.Clean(fo.config.SourceDirectory)
 	err := filepath.Walk(fo.config.SourceDirectory, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
-			fo.logger.Warnf("Error accessing path %s: %v", path, err)
+			fo.logger.Warn("error accessing path", "path", path, "error", err)
 			return nil
 		}
 
 		if info.IsDir() {
 			if fo.config.Processing.TopLevelOnly && filepath.Clean(path) != cleanSource {
-				fo.logger.Debugf("Skipping subdirectory (top_level_only): %s", path)
+				fo.logger.Debug("skipping subdirectory (top_level_only)", "path", path)
 				return filepath.SkipDir
 			}
 
-			fo.stats.IncrementDirectoriesScanned()
+			fo.stats.Add(statistics.DirectoriesScanned)
 
 			if fo.config.Processing.SkipOrganized && fo.isAlreadyOrganized(path) {
-				fo.logger.Debugf("Skipping already organized directory: %s", path)
+				fo.logger.Debug("skipping already organized directory", "path", path)
 				return filepath.SkipDir
 			}
 			return nil
@@ -128,11 +128,11 @@ func (fo *FileOrganizer) discoverFiles() ([]FileInfo, error) {
 			Extension: ext,
 		})
 
-		fo.stats.IncrementFilesFound()
-		fo.stats.IncrementFileType(strings.ToUpper(strings.TrimPrefix(ext, ".")))
+		fo.stats.Add(statistics.FilesFound)
+		fo.stats.RecordFileType(strings.ToUpper(strings.TrimPrefix(ext, ".")))
 
 		if fo.config.Security.MaxFilesPerRun > 0 && len(files) >= fo.config.Security.MaxFilesPerRun {
-			fo.logger.Warnf("Reached max files per run limit (%d)", fo.config.Security.MaxFilesPerRun)
+			fo.logger.Warn("reached max files per run limit", "limit", fo.config.Security.MaxFilesPerRun)
 			return filepath.SkipAll
 		}
 
@@ -167,12 +167,20 @@ func (fo *FileOrganizer) isSupportedFile(ext string) bool {
 	return fo.config.IsImageExtension(ext)
 }
 
-// processFiles organizes files using a worker pool.
+// processFiles organizes files using one worker per CPU.
 func (fo *FileOrganizer) processFiles(files []FileInfo) error {
-	numWorkers := fo.workers
-	if numWorkers > len(files) {
-		numWorkers = len(files)
-	}
+	runWorkers(files, fo.processFile)
+	return nil
+}
+
+// dryRunProcess simulates organizing files without changing the filesystem.
+func (fo *FileOrganizer) dryRunProcess(files []FileInfo) error {
+	runWorkers(files, fo.processDryRunFile)
+	return nil
+}
+
+func runWorkers(files []FileInfo, fn func(FileInfo)) {
+	numWorkers := min(runtime.NumCPU(), len(files))
 	if numWorkers < 1 {
 		numWorkers = 1
 	}
@@ -185,7 +193,7 @@ func (fo *FileOrganizer) processFiles(files []FileInfo) error {
 		go func() {
 			defer wg.Done()
 			for file := range fileChan {
-				fo.processFile(file)
+				fn(file)
 			}
 		}()
 	}
@@ -195,26 +203,25 @@ func (fo *FileOrganizer) processFiles(files []FileInfo) error {
 	}
 	close(fileChan)
 	wg.Wait()
-	return nil
 }
 
 // processFile processes a single file.
 func (fo *FileOrganizer) processFile(file FileInfo) {
-	fo.logger.Debugf("Processing file: %s", file.Path)
-	fo.stats.IncrementFilesProcessed()
+	fo.logger.Debug("processing file", "path", file.Path)
+	fo.stats.Add(statistics.FilesProcessed)
 
 	extracted, err := fo.extractDate(file)
 	if err != nil {
-		fo.logger.Warnf("Could not extract date for %s: %v", file.Path, err)
-		fo.stats.IncrementFilesWithoutDates()
+		fo.logger.Warn("could not extract date", "path", file.Path, "error", err)
+		fo.stats.Add(statistics.FilesWithoutDates)
 		fo.stats.AddError(file.Path, "date_extraction", err.Error())
 		return
 	}
 
 	targetPath, err := fo.generateTargetPath(file, extracted.Date)
 	if err != nil {
-		fo.logger.Errorf("Error generating target path for %s: %v", file.Path, err)
-		fo.stats.IncrementFilesWithErrors()
+		fo.logger.Error("error generating target path", "path", file.Path, "error", err)
+		fo.stats.Add(statistics.FilesWithErrors)
 		fo.stats.AddError(file.Path, "target_path", err.Error())
 		return
 	}
@@ -225,8 +232,8 @@ func (fo *FileOrganizer) processFile(file FileInfo) {
 
 	if fo.fileExistsAtTarget(file.Path, targetPath) {
 		if err := fo.handleDuplicate(file, targetPath); err != nil {
-			fo.logger.Errorf("Error handling duplicate %s: %v", file.Path, err)
-			fo.stats.IncrementFilesWithErrors()
+			fo.logger.Error("error handling duplicate", "path", file.Path, "error", err)
+			fo.stats.Add(statistics.FilesWithErrors)
 			fo.stats.AddError(file.Path, "duplicate_handling", err.Error())
 		}
 		return
@@ -234,33 +241,33 @@ func (fo *FileOrganizer) processFile(file FileInfo) {
 
 	targetDir := filepath.Dir(targetPath)
 	if err := fo.createDirectory(targetDir); err != nil {
-		fo.logger.Errorf("Error creating target directory %s: %v", targetDir, err)
-		fo.stats.IncrementFilesWithErrors()
+		fo.logger.Error("error creating target directory", "path", targetDir, "error", err)
+		fo.stats.Add(statistics.FilesWithErrors)
 		fo.stats.AddError(file.Path, "create_directory", err.Error())
 		return
 	}
 
 	if fo.config.Processing.MoveFiles {
 		if err := fo.moveFile(file.Path, targetPath); err != nil {
-			fo.logger.Errorf("Error moving file %s to %s: %v", file.Path, targetPath, err)
-			fo.stats.IncrementFilesWithErrors()
+			fo.logger.Error("error moving file", "source", file.Path, "target", targetPath, "error", err)
+			fo.stats.Add(statistics.FilesWithErrors)
 			fo.stats.AddError(file.Path, "move", err.Error())
 			return
 		}
-		fo.stats.IncrementFilesMoved()
+		fo.stats.Add(statistics.FilesMoved)
 	} else {
 		if err := fo.copyFile(file.Path, targetPath); err != nil {
-			fo.logger.Errorf("Error copying file %s to %s: %v", file.Path, targetPath, err)
-			fo.stats.IncrementFilesWithErrors()
+			fo.logger.Error("error copying file", "source", file.Path, "target", targetPath, "error", err)
+			fo.stats.Add(statistics.FilesWithErrors)
 			fo.stats.AddError(file.Path, "copy", err.Error())
 			return
 		}
-		fo.stats.IncrementFilesCopied()
+		fo.stats.Add(statistics.FilesCopied)
 	}
 
-	fo.stats.IncrementFilesOrganized()
-	fo.stats.AddBytesProcessed(file.Size)
-	fo.logger.Infof("Organized file: %s -> %s", file.Path, targetPath)
+	fo.stats.Add(statistics.FilesOrganized)
+	fo.stats.AddBytes(file.Size)
+	fo.logger.Info("organized file", "source", file.Path, "target", targetPath)
 }
 
 // extractDate extracts the date and records which source it came from.
@@ -271,14 +278,14 @@ func (fo *FileOrganizer) extractDate(file FileInfo) (*extractor.ExtractedDate, e
 
 	extracted, err := fo.extractor.ExtractDate(file.Path)
 	if err != nil {
-		fo.stats.IncrementDateExtractionErrors()
+		fo.stats.Add(statistics.DateExtractionErrors)
 		return nil, err
 	}
 
 	if extracted.Source.IsEXIF() {
-		fo.stats.IncrementDateFromEXIF()
+		fo.stats.Add(statistics.DateFromEXIF)
 	} else {
-		fo.stats.IncrementDateFromModTime()
+		fo.stats.Add(statistics.DateFromModTime)
 	}
 	return extracted, nil
 }
@@ -293,57 +300,47 @@ func (fo *FileOrganizer) generateTargetPath(file FileInfo, date time.Time) (stri
 
 // handleDuplicate resolves a name collision according to the configured strategy.
 func (fo *FileOrganizer) handleDuplicate(file FileInfo, targetPath string) error {
-	fo.stats.IncrementDuplicatesFound()
+	fo.stats.Add(statistics.DuplicatesFound)
 
 	switch fo.config.Processing.DuplicateHandling {
 	case "skip":
-		fo.logger.Infof("Skipping duplicate file: %s (already exists at %s)", file.Path, targetPath)
-		fo.stats.IncrementDuplicatesSkipped()
-		fo.stats.IncrementFilesSkipped()
+		fo.logger.Info("skipping duplicate file", "path", file.Path, "existing", targetPath)
+		fo.stats.Add(statistics.DuplicatesSkipped)
+		fo.stats.Add(statistics.FilesSkipped)
 		return nil
 
 	case "rename":
 		newTargetPath := fo.generateUniqueFilename(targetPath)
-		fo.logger.Infof("Renaming duplicate file: %s -> %s", file.Path, newTargetPath)
-		fo.stats.IncrementDuplicatesRenamed()
-
-		if fo.config.Processing.MoveFiles {
-			if err := fo.moveFile(file.Path, newTargetPath); err != nil {
-				return err
-			}
-			fo.stats.IncrementFilesMoved()
-		} else {
-			if err := fo.copyFile(file.Path, newTargetPath); err != nil {
-				return err
-			}
-			fo.stats.IncrementFilesCopied()
-		}
-		fo.stats.IncrementFilesOrganized()
-		fo.stats.AddBytesProcessed(file.Size)
-		return nil
+		fo.logger.Info("renaming duplicate file", "source", file.Path, "target", newTargetPath)
+		fo.stats.Add(statistics.DuplicatesRenamed)
+		return fo.transferFile(file, newTargetPath)
 
 	case "overwrite":
-		fo.logger.Infof("Overwriting duplicate file: %s -> %s", file.Path, targetPath)
-		fo.stats.IncrementDuplicatesReplaced()
-
-		if fo.config.Processing.MoveFiles {
-			if err := fo.moveFile(file.Path, targetPath); err != nil {
-				return err
-			}
-			fo.stats.IncrementFilesMoved()
-		} else {
-			if err := fo.copyFile(file.Path, targetPath); err != nil {
-				return err
-			}
-			fo.stats.IncrementFilesCopied()
-		}
-		fo.stats.IncrementFilesOrganized()
-		fo.stats.AddBytesProcessed(file.Size)
-		return nil
+		fo.logger.Info("overwriting duplicate file", "source", file.Path, "target", targetPath)
+		fo.stats.Add(statistics.DuplicatesReplaced)
+		return fo.transferFile(file, targetPath)
 
 	default:
 		return fmt.Errorf("unknown duplicate handling strategy: %s", fo.config.Processing.DuplicateHandling)
 	}
+}
+
+// transferFile moves or copies a file to targetPath and updates the stats.
+func (fo *FileOrganizer) transferFile(file FileInfo, targetPath string) error {
+	if fo.config.Processing.MoveFiles {
+		if err := fo.moveFile(file.Path, targetPath); err != nil {
+			return err
+		}
+		fo.stats.Add(statistics.FilesMoved)
+	} else {
+		if err := fo.copyFile(file.Path, targetPath); err != nil {
+			return err
+		}
+		fo.stats.Add(statistics.FilesCopied)
+	}
+	fo.stats.Add(statistics.FilesOrganized)
+	fo.stats.AddBytes(file.Size)
+	return nil
 }
 
 // generateUniqueFilename appends _1, _2, ... until a free name is found.
@@ -399,7 +396,7 @@ func (fo *FileOrganizer) createDirectory(dir string) error {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
-	fo.stats.IncrementDirectoriesCreated()
+	fo.stats.Add(statistics.DirectoriesCreated)
 	return nil
 }
 
@@ -408,7 +405,7 @@ func (fo *FileOrganizer) createDirectory(dir string) error {
 func (fo *FileOrganizer) moveFile(sourcePath, destPath string) error {
 	if fo.config.Processing.CreateBackups {
 		if err := fo.createBackup(sourcePath); err != nil {
-			fo.logger.Warnf("Could not create backup for %s: %v", sourcePath, err)
+			fo.logger.Warn("could not create backup", "path", sourcePath, "error", err)
 		}
 	}
 
@@ -482,53 +479,22 @@ func (fo *FileOrganizer) createBackup(filePath string) error {
 	return fo.copyFile(filePath, backupPath)
 }
 
-// dryRunProcess simulates organizing files without changing the filesystem.
-func (fo *FileOrganizer) dryRunProcess(files []FileInfo) error {
-	numWorkers := fo.workers
-	if numWorkers > len(files) {
-		numWorkers = len(files)
-	}
-	if numWorkers < 1 {
-		numWorkers = 1
-	}
-
-	fileChan := make(chan FileInfo, len(files))
-	var wg sync.WaitGroup
-
-	for i := 0; i < numWorkers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for file := range fileChan {
-				fo.processDryRunFile(file)
-			}
-		}()
-	}
-
-	for _, file := range files {
-		fileChan <- file
-	}
-	close(fileChan)
-	wg.Wait()
-	return nil
-}
-
 // processDryRunFile logs what would happen to a single file without doing it.
 func (fo *FileOrganizer) processDryRunFile(file FileInfo) {
-	fo.stats.IncrementFilesProcessed()
+	fo.stats.Add(statistics.FilesProcessed)
 
 	extracted, err := fo.extractDate(file)
 	if err != nil {
-		fo.logger.Warnf("DRY-RUN: Could not extract date for %s: %v", file.Path, err)
-		fo.stats.IncrementFilesWithoutDates()
+		fo.logger.Warn("DRY-RUN: could not extract date", "path", file.Path, "error", err)
+		fo.stats.Add(statistics.FilesWithoutDates)
 		fo.stats.AddError(file.Path, "date_extraction", err.Error())
 		return
 	}
 
 	targetPath, err := fo.generateTargetPath(file, extracted.Date)
 	if err != nil {
-		fo.logger.Errorf("DRY-RUN: Error generating target path for %s: %v", file.Path, err)
-		fo.stats.IncrementFilesWithErrors()
+		fo.logger.Error("DRY-RUN: error generating target path", "path", file.Path, "error", err)
+		fo.stats.Add(statistics.FilesWithErrors)
 		fo.stats.AddError(file.Path, "target_path", err.Error())
 		return
 	}
@@ -546,27 +512,27 @@ func (fo *FileOrganizer) processDryRunFile(file FileInfo) {
 	defer fo.targetMu.Unlock()
 
 	if fo.fileExistsAtTarget(file.Path, targetPath) {
-		fo.stats.IncrementDuplicatesFound()
+		fo.stats.Add(statistics.DuplicatesFound)
 		switch fo.config.Processing.DuplicateHandling {
 		case "skip":
-			fo.stats.IncrementDuplicatesSkipped()
-			fo.stats.IncrementFilesSkipped()
-			fo.logger.Infof("DRY-RUN: Would skip duplicate %s (already exists at %s)", file.Path, targetPath)
+			fo.stats.Add(statistics.DuplicatesSkipped)
+			fo.stats.Add(statistics.FilesSkipped)
+			fo.logger.Info("DRY-RUN: would skip duplicate", "path", file.Path, "existing", targetPath)
 		case "rename":
 			newTarget := fo.generateUniqueFilename(targetPath)
-			fo.stats.IncrementDuplicatesRenamed()
-			fo.stats.IncrementFilesOrganized()
-			fo.stats.AddBytesProcessed(file.Size)
-			fo.logger.Infof("DRY-RUN: Would %s duplicate %s -> %s (renamed)%s", action, file.Path, newTarget, dateNote)
+			fo.stats.Add(statistics.DuplicatesRenamed)
+			fo.stats.Add(statistics.FilesOrganized)
+			fo.stats.AddBytes(file.Size)
+			fo.logger.Info("DRY-RUN: would "+action+" duplicate", "source", file.Path, "target", newTarget, "note", strings.TrimSpace(dateNote))
 		default:
-			fo.stats.IncrementFilesOrganized()
-			fo.stats.AddBytesProcessed(file.Size)
-			fo.logger.Infof("DRY-RUN: Would overwrite %s -> %s%s", file.Path, targetPath, dateNote)
+			fo.stats.Add(statistics.FilesOrganized)
+			fo.stats.AddBytes(file.Size)
+			fo.logger.Info("DRY-RUN: would overwrite", "source", file.Path, "target", targetPath, "note", strings.TrimSpace(dateNote))
 		}
 		return
 	}
 
-	fo.logger.Infof("DRY-RUN: Would %s %s -> %s%s", action, file.Path, targetPath, dateNote)
-	fo.stats.IncrementFilesOrganized()
-	fo.stats.AddBytesProcessed(file.Size)
+	fo.logger.Info("DRY-RUN: would "+action, "source", file.Path, "target", targetPath, "note", strings.TrimSpace(dateNote))
+	fo.stats.Add(statistics.FilesOrganized)
+	fo.stats.AddBytes(file.Size)
 }

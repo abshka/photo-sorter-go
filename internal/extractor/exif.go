@@ -2,22 +2,26 @@ package extractor
 
 import (
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/rwcarlsen/goexif/exif"
-	"github.com/sirupsen/logrus"
 )
 
 // EXIFExtractor extracts dates from image files using EXIF metadata.
 type EXIFExtractor struct {
-	logger *logrus.Logger
+	logger *slog.Logger
 }
 
-// NewEXIFExtractor returns a new EXIFExtractor.
-func NewEXIFExtractor(logger *logrus.Logger) *EXIFExtractor {
+// NewEXIFExtractor returns a new EXIFExtractor. A nil logger discards logs.
+func NewEXIFExtractor(logger *slog.Logger) *EXIFExtractor {
+	if logger == nil {
+		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
 	return &EXIFExtractor{logger: logger}
 }
 
@@ -36,8 +40,8 @@ func (e *EXIFExtractor) ExtractDate(filePath string) (*ExtractedDate, error) {
 
 	if ed, err := e.extractWithGoExif(filePath); err == nil && ed != nil {
 		return ed, nil
-	} else if e.logger != nil {
-		e.logger.Debugf("No EXIF date for %s (%v), using modification time", filePath, err)
+	} else {
+		e.logger.Debug("no EXIF date, using modification time", "file", filePath, "reason", err)
 	}
 
 	modTime := fileInfo.ModTime()
@@ -87,9 +91,7 @@ func (e *EXIFExtractor) extractWithGoExif(filePath string) (*ExtractedDate, erro
 			continue
 		}
 		if date := e.parseEXIFDateTime(dateStr); date != nil {
-			if e.logger != nil {
-				e.logger.Debugf("Extracted %s from EXIF: %v for file %s", c.tag, *date, filePath)
-			}
+			e.logger.Debug("extracted EXIF date", "file", filePath, "tag", string(c.tag), "date", *date)
 			return &ExtractedDate{Date: *date, Source: c.source, Raw: dateStr}, nil
 		}
 	}
@@ -119,8 +121,6 @@ func (e *EXIFExtractor) parseEXIFDateTime(dateStr string) *time.Time {
 		}
 	}
 
-	if e.logger != nil {
-		e.logger.Debugf("Failed to parse date string: %s", dateStr)
-	}
+	e.logger.Debug("failed to parse date string", "value", dateStr)
 	return nil
 }

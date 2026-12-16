@@ -18,11 +18,10 @@ type Config struct {
 	SourceDirectory     string            `yaml:"source_directory"`
 	TargetDirectory     *string           `yaml:"target_directory"`
 	DateFormat          string            `yaml:"date_format"`
-	SupportedExtensions []string          `yaml:"supported_extensions"`
-	Processing          ProcessingConfig  `yaml:"processing"`
-	Performance         PerformanceConfig `yaml:"performance"`
-	Security            SecurityConfig    `yaml:"security"`
-	Logging             LoggingConfig     `yaml:"logging"`
+	SupportedExtensions []string         `yaml:"supported_extensions"`
+	Processing          ProcessingConfig `yaml:"processing"`
+	Security            SecurityConfig   `yaml:"security"`
+	Logging             LoggingConfig    `yaml:"logging"`
 }
 
 // ProcessingConfig holds file processing settings.
@@ -33,12 +32,6 @@ type ProcessingConfig struct {
 	TopLevelOnly          bool   `yaml:"top_level_only"`
 	ArchiveFinishedMonths bool   `yaml:"archive_finished_months"`
 	CreateBackups         bool   `yaml:"create_backups"`
-}
-
-// PerformanceConfig holds performance tuning settings.
-type PerformanceConfig struct {
-	BatchSize     int `yaml:"batch_size"`
-	WorkerThreads int `yaml:"worker_threads"`
 }
 
 // SecurityConfig holds safety settings.
@@ -72,10 +65,6 @@ func DefaultConfig() *Config {
 			TopLevelOnly:          false,
 			ArchiveFinishedMonths: false,
 			CreateBackups:         false,
-		},
-		Performance: PerformanceConfig{
-			BatchSize:     100,
-			WorkerThreads: 4,
 		},
 		Security: SecurityConfig{
 			DryRun:         false,
@@ -180,8 +169,6 @@ func applyEnvOverrides(c *Config) error {
 		name   string
 		target *int
 	}{
-		{"PHOTO_SORTER_PERFORMANCE_BATCH_SIZE", &c.Performance.BatchSize},
-		{"PHOTO_SORTER_PERFORMANCE_WORKER_THREADS", &c.Performance.WorkerThreads},
 		{"PHOTO_SORTER_SECURITY_MAX_FILES_PER_RUN", &c.Security.MaxFilesPerRun},
 		{"PHOTO_SORTER_LOGGING_MAX_SIZE", &c.Logging.MaxSize},
 		{"PHOTO_SORTER_LOGGING_MAX_BACKUPS", &c.Logging.MaxBackups},
@@ -268,13 +255,6 @@ func (c *Config) Validate() error {
 	}
 
 	c.SupportedExtensions = normalizeExtensions(c.SupportedExtensions)
-
-	if c.Performance.BatchSize <= 0 {
-		c.Performance.BatchSize = 100
-	}
-	if c.Performance.WorkerThreads <= 0 {
-		c.Performance.WorkerThreads = 4
-	}
 
 	validLogLevels := map[string]bool{
 		"debug": true,

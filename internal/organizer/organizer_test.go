@@ -3,6 +3,7 @@ package organizer
 import (
 	"archive/zip"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,14 +12,10 @@ import (
 	"photo-sorter-go/internal/config"
 	"photo-sorter-go/internal/extractor"
 	"photo-sorter-go/internal/statistics"
-
-	"github.com/sirupsen/logrus"
 )
 
-func testLogger() *logrus.Logger {
-	l := logrus.New()
-	l.SetOutput(io.Discard)
-	return l
+func testLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
 func mustWriteFile(t *testing.T, path, content string, mtime time.Time) {
@@ -100,11 +97,13 @@ func TestOrganizeMovesLooseFileByModTimeAndIsIdempotent(t *testing.T) {
 	if _, err := os.Stat(src); !os.IsNotExist(err) {
 		t.Fatalf("source file still exists")
 	}
-	if stats.FilesOrganized != 1 || stats.FilesMoved != 1 {
-		t.Fatalf("stats organized=%d moved=%d, want 1/1", stats.FilesOrganized, stats.FilesMoved)
+	if stats.Count(statistics.FilesOrganized) != 1 || stats.Count(statistics.FilesMoved) != 1 {
+		t.Fatalf("stats organized=%d moved=%d, want 1/1",
+			stats.Count(statistics.FilesOrganized), stats.Count(statistics.FilesMoved))
 	}
-	if stats.DateExtractionStats.FromModTime != 1 || stats.DateExtractionStats.FromEXIF != 0 {
-		t.Fatalf("date stats = %+v, want FromModTime=1", stats.DateExtractionStats)
+	if stats.Count(statistics.DateFromModTime) != 1 || stats.Count(statistics.DateFromEXIF) != 0 {
+		t.Fatalf("date stats fromModTime=%d fromEXIF=%d, want 1/0",
+			stats.Count(statistics.DateFromModTime), stats.Count(statistics.DateFromEXIF))
 	}
 
 	// Second run must find nothing to do.
@@ -112,8 +111,8 @@ func TestOrganizeMovesLooseFileByModTimeAndIsIdempotent(t *testing.T) {
 	if err := org2.OrganizeFiles(); err != nil {
 		t.Fatal(err)
 	}
-	if stats2.TotalFilesFound != 0 {
-		t.Fatalf("second run found %d files, want 0", stats2.TotalFilesFound)
+	if found := stats2.Count(statistics.FilesFound); found != 0 {
+		t.Fatalf("second run found %d files, want 0", found)
 	}
 }
 
@@ -124,7 +123,6 @@ func TestConcurrentDuplicatesGetUniqueNames(t *testing.T) {
 	mustWriteFile(t, filepath.Join(root, "d2", "same.jpg"), "two", mtime)
 
 	org, _, stats := newTestOrganizer(t, root, func(c *config.Config) {
-		c.Performance.WorkerThreads = 4
 		c.Processing.DuplicateHandling = "rename"
 	})
 	if err := org.OrganizeFiles(); err != nil {
@@ -143,8 +141,8 @@ func TestConcurrentDuplicatesGetUniqueNames(t *testing.T) {
 	if !contents["one"] || !contents["two"] {
 		t.Fatalf("unexpected contents: %v", contents)
 	}
-	if stats.DuplicatesRenamed != 1 {
-		t.Fatalf("DuplicatesRenamed = %d, want 1", stats.DuplicatesRenamed)
+	if renamed := stats.Count(statistics.DuplicatesRenamed); renamed != 1 {
+		t.Fatalf("DuplicatesRenamed = %d, want 1", renamed)
 	}
 	if _, err := os.Stat(filepath.Join(root, "d1", "same.jpg")); !os.IsNotExist(err) {
 		t.Fatal("source d1/same.jpg still exists")
@@ -227,8 +225,8 @@ func TestDryRunDoesNotModify(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "2024")); !os.IsNotExist(err) {
 		t.Fatal("dry-run must not create target directories")
 	}
-	if stats.FilesOrganized != 1 {
-		t.Fatalf("FilesOrganized = %d, want 1", stats.FilesOrganized)
+	if organized := stats.Count(statistics.FilesOrganized); organized != 1 {
+		t.Fatalf("FilesOrganized = %d, want 1", organized)
 	}
 }
 
@@ -245,9 +243,9 @@ func TestDryRunDuplicateStatsMatchRealRun(t *testing.T) {
 	if err := org.OrganizeFiles(); err != nil {
 		t.Fatal(err)
 	}
-	if stats.DuplicatesRenamed != 1 || stats.FilesOrganized != 1 {
+	if stats.Count(statistics.DuplicatesRenamed) != 1 || stats.Count(statistics.FilesOrganized) != 1 {
 		t.Fatalf("dry-run duplicate stats: renamed=%d organized=%d, want 1/1",
-			stats.DuplicatesRenamed, stats.FilesOrganized)
+			stats.Count(statistics.DuplicatesRenamed), stats.Count(statistics.FilesOrganized))
 	}
 }
 

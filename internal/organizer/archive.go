@@ -4,13 +4,12 @@ import (
 	"archive/zip"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"time"
-
-	"github.com/sirupsen/logrus"
 )
 
 var (
@@ -21,7 +20,7 @@ var (
 // archiveFinishedMonths zips every YYYY/MM folder whose month is already over into
 // YYYY/MM.zip (entries keep their paths relative to the month folder) and removes
 // the original folder only after the archive has been verified byte-for-byte.
-func archiveFinishedMonths(root string, now time.Time, dryRun bool, logger *logrus.Logger) (int, error) {
+func archiveFinishedMonths(root string, now time.Time, dryRun bool, logger *slog.Logger) (int, error) {
 	years, err := os.ReadDir(root)
 	if err != nil {
 		return 0, err
@@ -37,7 +36,7 @@ func archiveFinishedMonths(root string, now time.Time, dryRun bool, logger *logr
 
 		months, err := os.ReadDir(yearPath)
 		if err != nil {
-			logger.Warnf("Cannot read %s: %v", yearPath, err)
+			logger.Warn("cannot read year folder", "path", yearPath, "error", err)
 			continue
 		}
 		for _, m := range months {
@@ -56,13 +55,13 @@ func archiveFinishedMonths(root string, now time.Time, dryRun bool, logger *logr
 			monthPath := filepath.Join(yearPath, m.Name())
 			zipPath := monthPath + ".zip"
 			if _, err := os.Stat(zipPath); err == nil {
-				logger.Warnf("Archive %s already exists, skipping %s", zipPath, monthPath)
+				logger.Warn("archive already exists, skipping", "archive", zipPath, "folder", monthPath)
 				continue
 			}
 
 			hasFiles, err := folderHasFiles(monthPath)
 			if err != nil {
-				logger.Warnf("Cannot inspect %s: %v", monthPath, err)
+				logger.Warn("cannot inspect folder", "path", monthPath, "error", err)
 				continue
 			}
 			if !hasFiles {
@@ -70,20 +69,20 @@ func archiveFinishedMonths(root string, now time.Time, dryRun bool, logger *logr
 			}
 
 			if dryRun {
-				logger.Infof("DRY-RUN: Would archive %s -> %s", monthPath, zipPath)
+				logger.Info("DRY-RUN: would archive month folder", "source", monthPath, "target", zipPath)
 				archived++
 				continue
 			}
 
 			if err := zipFolder(monthPath, zipPath); err != nil {
-				logger.Errorf("Failed to archive %s: %v", monthPath, err)
+				logger.Error("failed to archive month folder", "path", monthPath, "error", err)
 				continue
 			}
 			if err := os.RemoveAll(monthPath); err != nil {
-				logger.Errorf("Archived %s but failed to remove source folder: %v", monthPath, err)
+				logger.Error("archived folder but failed to remove source", "path", monthPath, "error", err)
 				continue
 			}
-			logger.Infof("Archived %s -> %s", monthPath, zipPath)
+			logger.Info("archived month folder", "source", monthPath, "target", zipPath)
 			archived++
 		}
 	}

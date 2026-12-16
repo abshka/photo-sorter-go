@@ -1,7 +1,11 @@
 package main
 
 import (
+	"errors"
+	"flag"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"strings"
 
@@ -10,9 +14,6 @@ import (
 	"photo-sorter-go/internal/logger"
 	"photo-sorter-go/internal/organizer"
 	"photo-sorter-go/internal/statistics"
-
-	"github.com/sirupsen/logrus"
-	"github.com/spf13/cobra"
 )
 
 var (
@@ -30,59 +31,112 @@ var (
 	quiet     bool
 )
 
-// rootCmd is the base command when called without subcommands.
-var rootCmd = &cobra.Command{
-	Use:          "photo-sorter",
-	Short:        "Automatically organize photos by date",
-	SilenceUsage: true,
-	Long: `PhotoSorter is a tool that automatically organizes your photos
-into a folder structure based on EXIF metadata or file modification time.
-
-Features:
-- Extracts dates from EXIF metadata (DateTimeOriginal, DateTimeDigitized, DateTime)
-- Falls back to file modification time when EXIF data is missing
-- Supports common image formats including JPEG, PNG, TIFF, and RAW formats
-- Handles duplicate filenames with configurable strategies
-- Dry-run mode to preview changes
-- Optional archiving of finished months into zip files`,
-	RunE: runOrganize,
+func newFlagSet() *flag.FlagSet {
+	fs := flag.NewFlagSet("photo-sorter", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.Usage = func() {}
+	fs.StringVar(&cfgFile, "config", cfgFile, "config file (default is ./config.yaml)")
+	fs.BoolVar(&verbose, "verbose", verbose, "enable verbose logging")
+	fs.BoolVar(&quiet, "quiet", quiet, "suppress non-error output")
+	fs.StringVar(&sourceDir, "source", sourceDir, "source directory containing photos")
+	fs.StringVar(&targetDir, "target", targetDir, "target directory for organized files (default: organize in place)")
+	fs.BoolVar(&dryRun, "dry-run", dryRun, "simulate organization without making changes")
+	fs.BoolVar(&topLevel, "top-level", topLevel, "only process files directly in the source directory (do not descend into subdirectories)")
+	return fs
 }
 
-// scanCmd scans and reports what would be done without making changes.
-var scanCmd = &cobra.Command{
-	Use:   "scan [directory]",
-	Short: "Scan directory and show what would be organized (dry-run)",
-	Args:  cobra.MaximumNArgs(1),
-	RunE:  runScan,
+func visitedFlags(fs *flag.FlagSet) map[string]bool {
+	set := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	return set
 }
 
-// testExifCmd tests EXIF date extraction for a single file.
-var testExifCmd = &cobra.Command{
-	Use:   "test-exif [file]",
-	Short: "Test EXIF date extraction for a single file",
-	Args:  cobra.ExactArgs(1),
-	RunE:  runTestExif,
+func printHelp(w io.Writer) {
+	fmt.Fprint(w, `PhotoSorter organizes photos into date-based folders using EXIF metadata
+or file modification time as a fallback.
+
+Usage:
+  photo-sorter [flags] [source-directory]
+  photo-sorter scan [flags] [directory]
+  photo-sorter test-exif <file>
+  photo-sorter help
+
+Commands:
+  scan       Scan directory and show what would be organized (dry-run)
+  test-exif  Test EXIF date extraction for a single file
+  help       Show this help
+
+Flags:
+  --config string   config file (default is ./config.yaml)
+  --verbose         enable verbose logging
+  --quiet           suppress non-error output
+  --source string   source directory containing photos
+  --target string   target directory for organized files (default: organize in place)
+  --dry-run         simulate organization without making changes
+  --top-level       only process files directly in the source directory
+`)
 }
 
-func init() {
-	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file (default is ./config.yaml)")
-	rootCmd.PersistentFlags().BoolVar(&verbose, "verbose", false, "enable verbose logging")
-	rootCmd.PersistentFlags().BoolVar(&quiet, "quiet", false, "suppress non-error output")
-	rootCmd.PersistentFlags().StringVar(&sourceDir, "source", "", "source directory containing photos")
-	rootCmd.PersistentFlags().StringVar(&targetDir, "target", "", "target directory for organized files (default: organize in place)")
-	rootCmd.PersistentFlags().BoolVar(&dryRun, "dry-run", false, "simulate organization without making changes")
-	rootCmd.PersistentFlags().BoolVar(&topLevel, "top-level", false, "only process files directly in the source directory (do not descend into subdirectories)")
+// run dispatches the command line. Common flags may appear before or after a subcommand.
+func run(args []string) error {
+	for _, a := range args {
+		if a == "-h" || a == "--help" || a == "-help" || a == "help" {
+			printHelp(os.Stdout)
+			return nil
+		}
+	}
 
-	rootCmd.AddCommand(scanCmd, testExifCmd)
+	rootFS := newFlagSet()
+	if err := rootFS.Parse(args); err != nil {
+		return err
+	}
+	set := visitedFlags(rootFS)
+	rest := rootFS.Args()
+
+	if len(rest) == 0 {
+		return runOrganize(nil, set)
+	}
+
+	switch rest[0] {
+	case "help":
+		printHelp(os.Stdout)
+		return nil
+	case "scan":
+		fs := newFlagSet()
+		if err := fs.Parse(rest[1:]); err != nil {
+			return err
+		}
+		for k := range visitedFlags(fs) {
+			set[k] = true
+		}
+		scanArgs := fs.Args()
+		if len(scanArgs) > 1 {
+			return fmt.Errorf("scan accepts at most one directory argument")
+		}
+		return runScan(scanArgs, set)
+	case "test-exif":
+		fs := newFlagSet()
+		if err := fs.Parse(rest[1:]); err != nil {
+			return err
+		}
+		exifArgs := fs.Args()
+		if len(exifArgs) != 1 {
+			return fmt.Errorf("test-exif requires exactly one file argument")
+		}
+		return runTestExif(exifArgs[0])
+	default:
+		// Not a subcommand: treat positional arguments as a source directory.
+		return runOrganize(rest, set)
+	}
 }
 
 // runOrganize executes the main organization process.
-func runOrganize(cmd *cobra.Command, args []string) error {
-	cfg, err := loadConfig(args, cmd.Flags().Changed("top-level"))
+func runOrganize(args []string, flags map[string]bool) error {
+	cfg, err := loadConfig(args, flags["top-level"])
 	if err != nil {
 		return err
 	}
-	if cmd.Flags().Changed("dry-run") {
+	if flags["dry-run"] {
 		cfg.Security.DryRun = dryRun
 	}
 
@@ -102,9 +156,9 @@ func runOrganize(cmd *cobra.Command, args []string) error {
 	}
 
 	if cfg.Security.DryRun {
-		log.Info("Dry-run completed - no files were moved or modified")
+		log.Info("dry-run completed, no files were moved or modified")
 	} else {
-		log.Info("Organization completed successfully")
+		log.Info("organization completed successfully")
 	}
 
 	printSummary(stats)
@@ -112,8 +166,8 @@ func runOrganize(cmd *cobra.Command, args []string) error {
 }
 
 // runScan performs a dry-run scan of a directory.
-func runScan(cmd *cobra.Command, args []string) error {
-	cfg, err := loadConfig(args, cmd.Flags().Changed("top-level"))
+func runScan(args []string, flags map[string]bool) error {
+	cfg, err := loadConfig(args, flags["top-level"])
 	if err != nil {
 		return err
 	}
@@ -145,16 +199,14 @@ func runScan(cmd *cobra.Command, args []string) error {
 }
 
 // runTestExif tests EXIF date extraction for a single file.
-func runTestExif(cmd *cobra.Command, args []string) error {
-	filePath := args[0]
-
+func runTestExif(filePath string) error {
 	if _, err := os.Stat(filePath); err != nil {
 		return fmt.Errorf("file does not exist: %s", filePath)
 	}
 
 	fmt.Printf("Testing EXIF extraction for: %s\n", filePath)
 
-	log := logrus.New()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	dateExtractor := extractor.NewEXIFExtractor(log)
 
 	extracted, err := dateExtractor.ExtractDate(filePath)
@@ -202,7 +254,7 @@ func loadConfig(args []string, topLevelSet bool) (*config.Config, error) {
 }
 
 // setupLogger creates the logger from configuration with CLI overrides.
-func setupLogger(cfg *config.Config) (*logrus.Logger, error) {
+func setupLogger(cfg *config.Config) (*slog.Logger, error) {
 	level := cfg.Logging.Level
 	if verbose {
 		level = "debug"
@@ -222,12 +274,12 @@ func setupLogger(cfg *config.Config) (*logrus.Logger, error) {
 	})
 }
 
-func printStartupInfo(cfg *config.Config, log *logrus.Logger) {
-	log.Infof("PhotoSorter v%s (built: %s)", version, buildTime)
-	log.Infof("Source directory: %s", cfg.SourceDirectory)
-	log.Infof("Target directory: %s", cfg.GetTargetDirectory())
-	log.Infof("Date format: %s", cfg.DateFormat)
-	log.Infof("Top-level only: %v", cfg.Processing.TopLevelOnly)
+func printStartupInfo(cfg *config.Config, log *slog.Logger) {
+	log.Info("photo-sorter starting", "version", version, "built", buildTime)
+	log.Info("source directory", "path", cfg.SourceDirectory)
+	log.Info("target directory", "path", cfg.GetTargetDirectory())
+	log.Info("date format", "format", cfg.DateFormat)
+	log.Info("top-level only", "enabled", cfg.Processing.TopLevelOnly)
 }
 
 func printSummary(stats *statistics.Statistics) {
@@ -236,13 +288,17 @@ func printSummary(stats *statistics.Statistics) {
 	fmt.Println()
 	fmt.Println(stats.GetFileTypeBreakdown())
 
-	if errorsCount := stats.GetFilesWithErrors(); errorsCount > 0 {
+	if errorsCount := stats.ErrorCount(); errorsCount > 0 {
 		fmt.Println(stats.GetErrorSummary())
 	}
 }
 
 func main() {
-	if err := rootCmd.Execute(); err != nil {
+	if err := run(os.Args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
 }

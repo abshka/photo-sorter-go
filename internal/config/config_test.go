@@ -89,7 +89,7 @@ func TestLoadConfigFromEnvWithoutFile(t *testing.T) {
 		t.Fatalf("supported_extensions = %v, want [.jpg .nef]", cfg.SupportedExtensions)
 	}
 	// Untouched defaults must survive when env is absent.
-	if cfg.Performance.WorkerThreads != 4 || cfg.DateFormat != "2006/01/02" {
+	if !cfg.Processing.MoveFiles || cfg.DateFormat != "2006/01/02" {
 		t.Fatalf("defaults lost: %+v", cfg)
 	}
 }
@@ -115,7 +115,7 @@ func TestLoadConfigFromFile(t *testing.T) {
 		t.Fatalf("processing flags not loaded: %+v", cfg.Processing)
 	}
 	// Omitted nested fields must keep their defaults.
-	if !cfg.Processing.MoveFiles || !cfg.Processing.SkipOrganized || cfg.Performance.WorkerThreads != 4 {
+	if !cfg.Processing.MoveFiles || !cfg.Processing.SkipOrganized {
 		t.Fatalf("defaults lost on partial config: %+v", cfg)
 	}
 	if err := cfg.Validate(); err != nil {
@@ -130,7 +130,7 @@ func TestLoadConfigRejectsInvalidEnvValue(t *testing.T) {
 		t.Fatal("expected error for invalid bool env value")
 	}
 	t.Setenv("PHOTO_SORTER_PROCESSING_TOP_LEVEL_ONLY", "false")
-	t.Setenv("PHOTO_SORTER_PERFORMANCE_WORKER_THREADS", "many")
+	t.Setenv("PHOTO_SORTER_SECURITY_MAX_FILES_PER_RUN", "many")
 	if _, err := LoadConfig(""); err == nil {
 		t.Fatal("expected error for invalid int env value")
 	}
