@@ -541,8 +541,12 @@ func (fo *FileOrganizer) processDryRunFile(file FileInfo) {
 		case "rename":
 			newTarget := fo.generateUniqueFilename(targetPath)
 			fo.stats.IncrementDuplicatesRenamed()
+			fo.stats.IncrementFilesOrganized()
+			fo.stats.AddBytesProcessed(file.Size)
 			fo.logger.Infof("DRY-RUN: Would %s duplicate %s -> %s (renamed)%s", action, file.Path, newTarget, dateNote)
 		default:
+			fo.stats.IncrementFilesOrganized()
+			fo.stats.AddBytesProcessed(file.Size)
 			fo.logger.Infof("DRY-RUN: Would overwrite %s -> %s%s", file.Path, targetPath, dateNote)
 		}
 		return

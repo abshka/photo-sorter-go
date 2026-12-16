@@ -203,6 +203,25 @@ func TestDryRunDoesNotModify(t *testing.T) {
 	}
 }
 
+func TestDryRunDuplicateStatsMatchRealRun(t *testing.T) {
+	mtime := time.Date(2024, 5, 6, 12, 0, 0, 0, time.Local)
+	root := t.TempDir()
+	mustWriteFile(t, filepath.Join(root, "a.jpg"), "new", mtime)
+	mustWriteFile(t, filepath.Join(root, "2024", "05", "06", "a.jpg"), "old", time.Time{})
+
+	org, _, stats := newTestOrganizer(t, root, func(c *config.Config) {
+		c.Security.DryRun = true
+		c.Processing.DuplicateHandling = "rename"
+	})
+	if err := org.OrganizeFiles(); err != nil {
+		t.Fatal(err)
+	}
+	if stats.DuplicatesRenamed != 1 || stats.FilesOrganized != 1 {
+		t.Fatalf("dry-run duplicate stats: renamed=%d organized=%d, want 1/1",
+			stats.DuplicatesRenamed, stats.FilesOrganized)
+	}
+}
+
 func TestArchiveFinishedMonths(t *testing.T) {
 	root := t.TempDir()
 	mustWriteFile(t, filepath.Join(root, "2023", "05", "06", "a.jpg"), "may-photo", time.Time{})

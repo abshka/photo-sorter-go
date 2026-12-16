@@ -67,18 +67,17 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&cfgFile, "config", "", "config file (default is ./config.yaml)")
 	rootCmd.PersistentFlags().BoolVar(&verbose, "verbose", false, "enable verbose logging")
 	rootCmd.PersistentFlags().BoolVar(&quiet, "quiet", false, "suppress non-error output")
-
-	rootCmd.Flags().StringVar(&sourceDir, "source", "", "source directory containing photos")
-	rootCmd.Flags().StringVar(&targetDir, "target", "", "target directory for organized files (default: organize in place)")
-	rootCmd.Flags().BoolVar(&dryRun, "dry-run", false, "simulate organization without making changes")
-	rootCmd.Flags().BoolVar(&topLevel, "top-level", false, "only process files directly in the source directory (do not descend into subdirectories)")
+	rootCmd.PersistentFlags().StringVar(&sourceDir, "source", "", "source directory containing photos")
+	rootCmd.PersistentFlags().StringVar(&targetDir, "target", "", "target directory for organized files (default: organize in place)")
+	rootCmd.PersistentFlags().BoolVar(&dryRun, "dry-run", false, "simulate organization without making changes")
+	rootCmd.PersistentFlags().BoolVar(&topLevel, "top-level", false, "only process files directly in the source directory (do not descend into subdirectories)")
 
 	rootCmd.AddCommand(scanCmd, testExifCmd)
 }
 
 // runOrganize executes the main organization process.
 func runOrganize(cmd *cobra.Command, args []string) error {
-	cfg, err := loadConfig(args)
+	cfg, err := loadConfig(args, cmd.Flags().Changed("top-level"))
 	if err != nil {
 		return err
 	}
@@ -113,7 +112,7 @@ func runOrganize(cmd *cobra.Command, args []string) error {
 
 // runScan performs a dry-run scan of a directory.
 func runScan(cmd *cobra.Command, args []string) error {
-	cfg, err := loadConfig(args)
+	cfg, err := loadConfig(args, cmd.Flags().Changed("top-level"))
 	if err != nil {
 		return err
 	}
@@ -169,7 +168,9 @@ func runTestExif(cmd *cobra.Command, args []string) error {
 }
 
 // loadConfig loads configuration, applies CLI overrides and validates the result.
-func loadConfig(args []string) (*config.Config, error) {
+// topLevelSet reports whether --top-level was explicitly passed, so it can also
+// override a true value from the config file with false.
+func loadConfig(args []string, topLevelSet bool) (*config.Config, error) {
 	cfg, err := config.LoadConfig(cfgFile)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load config: %w", err)
@@ -181,8 +182,8 @@ func loadConfig(args []string) (*config.Config, error) {
 	if targetDir != "" {
 		cfg.TargetDirectory = &targetDir
 	}
-	if topLevel {
-		cfg.Processing.TopLevelOnly = true
+	if topLevelSet {
+		cfg.Processing.TopLevelOnly = topLevel
 	}
 
 	if cfg.SourceDirectory == "" && len(args) > 0 {

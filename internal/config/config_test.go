@@ -64,6 +64,32 @@ func TestLoadConfigDoesNotValidate(t *testing.T) {
 	}
 }
 
+func TestLoadConfigFromEnvWithoutFile(t *testing.T) {
+	isolateConfigSearch(t)
+	src := t.TempDir()
+	t.Setenv("PHOTO_SORTER_SOURCE_DIRECTORY", filepath.ToSlash(src))
+	t.Setenv("PHOTO_SORTER_PROCESSING_TOP_LEVEL_ONLY", "true")
+	t.Setenv("PHOTO_SORTER_LOGGING_FILE_PATH", "custom.log")
+
+	cfg, err := LoadConfig("")
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	if cfg.SourceDirectory != filepath.ToSlash(src) {
+		t.Fatalf("SourceDirectory = %q, want env value %q", cfg.SourceDirectory, filepath.ToSlash(src))
+	}
+	if !cfg.Processing.TopLevelOnly {
+		t.Fatal("processing.top_level_only env not applied")
+	}
+	if cfg.Logging.FilePath != "custom.log" {
+		t.Fatalf("logging.file_path = %q, want custom.log", cfg.Logging.FilePath)
+	}
+	// Untouched defaults must survive when env is absent.
+	if cfg.Performance.WorkerThreads != 4 || cfg.DateFormat != "2006/01/02" {
+		t.Fatalf("defaults lost: %+v", cfg)
+	}
+}
+
 func TestLoadConfigFromFile(t *testing.T) {
 	isolateConfigSearch(t)
 	src := t.TempDir()

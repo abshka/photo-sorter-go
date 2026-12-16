@@ -94,7 +94,7 @@ func DefaultConfig() *Config {
 // It does not validate the result: callers may override fields from CLI flags
 // and call Validate afterwards.
 func LoadConfig(configPath string) (*Config, error) {
-	config := DefaultConfig()
+	defaults := DefaultConfig()
 
 	v := viper.New()
 	v.SetConfigType("yaml")
@@ -107,9 +107,45 @@ func LoadConfig(configPath string) (*Config, error) {
 		v.AddConfigPath("/etc/photo-sorter")
 	}
 
+	// Defaults must live in viper (not only in the struct) so that bound
+	// environment variables and config file values merge on top of them.
+	v.SetDefault("source_directory", defaults.SourceDirectory)
+	v.SetDefault("target_directory", "")
+	v.SetDefault("date_format", defaults.DateFormat)
+	v.SetDefault("supported_extensions", defaults.SupportedExtensions)
+	v.SetDefault("processing.move_files", defaults.Processing.MoveFiles)
+	v.SetDefault("processing.duplicate_handling", defaults.Processing.DuplicateHandling)
+	v.SetDefault("processing.skip_organized", defaults.Processing.SkipOrganized)
+	v.SetDefault("processing.top_level_only", defaults.Processing.TopLevelOnly)
+	v.SetDefault("processing.archive_finished_months", defaults.Processing.ArchiveFinishedMonths)
+	v.SetDefault("processing.create_backups", defaults.Processing.CreateBackups)
+	v.SetDefault("performance.batch_size", defaults.Performance.BatchSize)
+	v.SetDefault("performance.worker_threads", defaults.Performance.WorkerThreads)
+	v.SetDefault("security.dry_run", defaults.Security.DryRun)
+	v.SetDefault("security.max_files_per_run", defaults.Security.MaxFilesPerRun)
+	v.SetDefault("logging.level", defaults.Logging.Level)
+	v.SetDefault("logging.file_path", defaults.Logging.FilePath)
+	v.SetDefault("logging.max_size", defaults.Logging.MaxSize)
+	v.SetDefault("logging.max_backups", defaults.Logging.MaxBackups)
+	v.SetDefault("logging.max_age", defaults.Logging.MaxAge)
+	v.SetDefault("logging.compress", defaults.Logging.Compress)
+
 	v.SetEnvPrefix("PHOTO_SORTER")
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AutomaticEnv()
+	for _, key := range []string{
+		"source_directory", "target_directory", "date_format", "supported_extensions",
+		"processing.move_files", "processing.duplicate_handling", "processing.skip_organized",
+		"processing.top_level_only", "processing.archive_finished_months", "processing.create_backups",
+		"performance.batch_size", "performance.worker_threads",
+		"security.dry_run", "security.max_files_per_run",
+		"logging.level", "logging.file_path", "logging.max_size", "logging.max_backups",
+		"logging.max_age", "logging.compress",
+	} {
+		if err := v.BindEnv(key); err != nil {
+			return nil, fmt.Errorf("error binding env %s: %w", key, err)
+		}
+	}
 
 	if err := v.ReadInConfig(); err != nil {
 		if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
@@ -117,6 +153,7 @@ func LoadConfig(configPath string) (*Config, error) {
 		}
 	}
 
+	config := &Config{}
 	if err := v.Unmarshal(config); err != nil {
 		return nil, fmt.Errorf("error unmarshaling config: %w", err)
 	}

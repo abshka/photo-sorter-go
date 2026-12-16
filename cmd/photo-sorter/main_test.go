@@ -35,7 +35,7 @@ func TestLoadConfigWithSourceFlagAndNoConfigFile(t *testing.T) {
 	sourceDir = src
 	topLevel = true
 
-	cfg, err := loadConfig(nil)
+	cfg, err := loadConfig(nil, true)
 	if err != nil {
 		t.Fatalf("loadConfig() error = %v", err)
 	}
@@ -44,6 +44,16 @@ func TestLoadConfigWithSourceFlagAndNoConfigFile(t *testing.T) {
 	}
 	if !cfg.Processing.TopLevelOnly {
 		t.Fatal("topLevel flag not applied")
+	}
+
+	// Explicit --top-level=false must override top_level_only: true from config.
+	topLevel = false
+	cfg, err = loadConfig(nil, true)
+	if err != nil {
+		t.Fatalf("loadConfig() error = %v", err)
+	}
+	if cfg.Processing.TopLevelOnly {
+		t.Fatal("--top-level=false did not override config value")
 	}
 }
 
@@ -56,18 +66,22 @@ func TestLoadConfigUsesConfigFlag(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfgFile = cfgPath
+	topLevel = true
 
-	cfg, err := loadConfig(nil)
+	cfg, err := loadConfig(nil, true)
 	if err != nil {
 		t.Fatalf("loadConfig() error = %v", err)
 	}
 	if cfg.SourceDirectory != filepath.ToSlash(srcA) {
 		t.Fatalf("SourceDirectory = %q, want %q", cfg.SourceDirectory, filepath.ToSlash(srcA))
 	}
+	if !cfg.Processing.TopLevelOnly {
+		t.Fatal("topLevel flag not applied over config file")
+	}
 
 	// --source overrides the file.
 	sourceDir = srcB
-	cfg, err = loadConfig(nil)
+	cfg, err = loadConfig(nil, true)
 	if err != nil {
 		t.Fatalf("loadConfig() error = %v", err)
 	}
@@ -78,7 +92,7 @@ func TestLoadConfigUsesConfigFlag(t *testing.T) {
 
 func TestLoadConfigDefaultsToCurrentDir(t *testing.T) {
 	isolate(t)
-	cfg, err := loadConfig(nil)
+	cfg, err := loadConfig(nil, false)
 	if err != nil {
 		t.Fatalf("loadConfig() error = %v", err)
 	}
@@ -90,7 +104,7 @@ func TestLoadConfigDefaultsToCurrentDir(t *testing.T) {
 func TestLoadConfigRejectsMissingSource(t *testing.T) {
 	isolate(t)
 	sourceDir = filepath.Join(t.TempDir(), "does-not-exist")
-	if _, err := loadConfig(nil); err == nil {
+	if _, err := loadConfig(nil, false); err == nil {
 		t.Fatal("expected error for missing source directory")
 	}
 }
