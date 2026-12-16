@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -45,12 +44,15 @@ func (e *EXIFExtractor) ExtractDate(filePath string) (*ExtractedDate, error) {
 	return &ExtractedDate{Date: modTime, Source: DateSourceFileModTime}, nil
 }
 
+var supportedExts = map[string]struct{}{
+	".jpg": {}, ".jpeg": {}, ".png": {}, ".tiff": {}, ".tif": {},
+	".cr2": {}, ".nef": {}, ".arw": {}, ".dng": {}, ".raw": {},
+}
+
 // SupportsFile reports whether the file is supported by this extractor.
 func (e *EXIFExtractor) SupportsFile(filePath string) bool {
-	ext := strings.ToLower(filepath.Ext(filePath))
-	supportedExts := []string{".jpg", ".jpeg", ".png", ".tiff", ".tif", ".cr2", ".nef", ".arw", ".dng", ".raw"}
-
-	return slices.Contains(supportedExts, ext)
+	_, ok := supportedExts[strings.ToLower(filepath.Ext(filePath))]
+	return ok
 }
 
 // extractWithGoExif extracts the date using the rwcarlsen/goexif library.

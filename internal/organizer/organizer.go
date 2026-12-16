@@ -392,7 +392,7 @@ func (fo *FileOrganizer) createDirectory(dir string) error {
 		}
 		return fmt.Errorf("path exists and is not a directory: %s", dir)
 	}
-	if !os.IsNotExist(err) {
+	if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 
@@ -425,7 +425,8 @@ func (fo *FileOrganizer) moveFile(sourcePath, destPath string) error {
 	return nil
 }
 
-// copyFile copies a file and preserves its modification time.
+// copyFile copies a file atomically (via a temp file + rename) and preserves its
+// modification time. An existing destination is never truncated before the copy succeeds.
 func (fo *FileOrganizer) copyFile(sourcePath, destPath string) error {
 	sourceInfo, err := os.Stat(sourcePath)
 	if err != nil {
@@ -438,25 +439,38 @@ func (fo *FileOrganizer) copyFile(sourcePath, destPath string) error {
 	}
 	defer sourceFile.Close()
 
-	destFile, err := os.Create(destPath)
+	tmpPath := destPath + ".tmp"
+	destFile, err := os.Create(tmpPath)
 	if err != nil {
 		return err
 	}
 
-	if _, err := io.Copy(destFile, sourceFile); err != nil {
+	cleanup := func() {
 		_ = destFile.Close()
-		_ = os.Remove(destPath)
+		_ = os.Remove(tmpPath)
+	}
+
+	if _, err := io.Copy(destFile, sourceFile); err != nil {
+		cleanup()
 		return err
 	}
 	if err := destFile.Close(); err != nil {
-		_ = os.Remove(destPath)
+		_ = os.Remove(tmpPath)
 		return err
 	}
-
-	if err := os.Chtimes(destPath, sourceInfo.ModTime(), sourceInfo.ModTime()); err != nil {
+	if err := os.Chtimes(tmpPath, sourceInfo.ModTime(), sourceInfo.ModTime()); err != nil {
+		_ = os.Remove(tmpPath)
 		return err
 	}
-	return os.Chmod(destPath, sourceInfo.Mode())
+	if err := os.Chmod(tmpPath, sourceInfo.Mode()); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 // createBackup copies the file to "sourcePath.backup" before it is moved.

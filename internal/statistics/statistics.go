@@ -313,33 +313,9 @@ func formatBytes(bytes int64) string {
 	return fmt.Sprintf("%.1f %cB", float64(bytes)/float64(div), "KMGTPE"[exp])
 }
 
-// GetTotalFilesProcessed returns the total number of files processed.
-func (s *Statistics) GetTotalFilesProcessed() int64 {
-	return atomic.LoadInt64(&s.TotalFilesProcessed)
-}
-
-// GetFilesOrganized returns the total number of files organized.
-func (s *Statistics) GetFilesOrganized() int64 {
-	return atomic.LoadInt64(&s.FilesOrganized)
-}
-
 // GetFilesWithErrors returns the total number of files with errors.
 func (s *Statistics) GetFilesWithErrors() int64 {
 	s.mutex.RLock()
 	defer s.mutex.RUnlock()
 	return int64(len(s.Errors))
-}
-
-// GetDuration returns the total duration of the operation.
-func (s *Statistics) GetDuration() time.Duration {
-	s.mutex.RLock()
-	defer s.mutex.RUnlock()
-	return s.Duration
-}
-
-// GetFilesPerSecond returns the average number of files processed per second.
-func (s *Statistics) GetFilesPerSecond() float64 {
-	s.mutex.RLock()
-	defer s.mutex.RUnlock()
-	return s.FilesPerSecond
 }

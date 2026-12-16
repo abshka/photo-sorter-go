@@ -180,6 +180,35 @@ func TestCopyFilePreservesModTime(t *testing.T) {
 	}
 }
 
+func TestCopyFileAtomicOverwrite(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join(root, "src.jpg")
+	dst := filepath.Join(root, "dst.jpg")
+	mustWriteFile(t, src, "new", time.Time{})
+	mustWriteFile(t, dst, "old", time.Time{})
+
+	org, _, _ := newTestOrganizer(t, root, nil)
+	if err := org.copyFile(src, dst); err != nil {
+		t.Fatalf("copyFile() error = %v", err)
+	}
+	b, _ := os.ReadFile(dst)
+	if string(b) != "new" {
+		t.Fatalf("dest content = %q, want new", b)
+	}
+	if _, err := os.Stat(dst + ".tmp"); !os.IsNotExist(err) {
+		t.Fatal("temp file left behind")
+	}
+
+	// A failed copy must leave the existing destination untouched.
+	if err := org.copyFile(filepath.Join(root, "missing.jpg"), dst); err == nil {
+		t.Fatal("expected error for missing source")
+	}
+	b, _ = os.ReadFile(dst)
+	if string(b) != "new" {
+		t.Fatalf("dest content after failed copy = %q, want new", b)
+	}
+}
+
 func TestDryRunDoesNotModify(t *testing.T) {
 	root := t.TempDir()
 	src := filepath.Join(root, "a.jpg")

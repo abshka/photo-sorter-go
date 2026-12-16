@@ -32,8 +32,9 @@ var (
 
 // rootCmd is the base command when called without subcommands.
 var rootCmd = &cobra.Command{
-	Use:   "photo-sorter",
-	Short: "Automatically organize photos by date",
+	Use:          "photo-sorter",
+	Short:        "Automatically organize photos by date",
+	SilenceUsage: true,
 	Long: `PhotoSorter is a tool that automatically organizes your photos
 into a folder structure based on EXIF metadata or file modification time.
 
@@ -106,7 +107,7 @@ func runOrganize(cmd *cobra.Command, args []string) error {
 		log.Info("Organization completed successfully")
 	}
 
-	printSummary(cfg, stats)
+	printSummary(stats)
 	return nil
 }
 
@@ -139,7 +140,7 @@ func runScan(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("scan failed: %w", err)
 	}
 
-	printSummary(cfg, stats)
+	printSummary(stats)
 	return nil
 }
 
@@ -229,7 +230,7 @@ func printStartupInfo(cfg *config.Config, log *logrus.Logger) {
 	log.Infof("Top-level only: %v", cfg.Processing.TopLevelOnly)
 }
 
-func printSummary(cfg *config.Config, stats *statistics.Statistics) {
+func printSummary(stats *statistics.Statistics) {
 	fmt.Println()
 	fmt.Println(stats.GetSummary())
 	fmt.Println()
@@ -242,7 +243,6 @@ func printSummary(cfg *config.Config, stats *statistics.Statistics) {
 
 func main() {
 	if err := rootCmd.Execute(); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
 }

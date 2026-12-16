@@ -71,39 +71,3 @@ func NewLogger(config LoggerConfig) (*logrus.Logger, error) {
 
 	return logger, nil
 }
-
-// WithFields returns a logger entry with the specified fields.
-func WithFields(logger *logrus.Logger, fields logrus.Fields) *logrus.Entry {
-	return logger.WithFields(fields)
-}
-
-// WithFile returns a logger entry with the specified file context.
-func WithFile(logger *logrus.Logger, filePath string) *logrus.Entry {
-	return logger.WithField("file", filePath)
-}
-
-// WithOperation returns a logger entry with the specified operation context.
-func WithOperation(logger *logrus.Logger, operation string) *logrus.Entry {
-	return logger.WithField("operation", operation)
-}
-
-// WithFileOperation returns a logger entry with both file and operation context.
-func WithFileOperation(logger *logrus.Logger, filePath, operation string) *logrus.Entry {
-	return logger.WithFields(logrus.Fields{
-		"file":      filePath,
-		"operation": operation,
-	})
-}
-
-// DefaultConfig returns the default LoggerConfig.
-func DefaultConfig() LoggerConfig {
-	return LoggerConfig{
-		Level:      "info",
-		FilePath:   "photo-sorter.log",
-		MaxSize:    10,
-		MaxBackups: 3,
-		MaxAge:     30,
-		Compress:   true,
-		Console:    true,
-	}
-}
