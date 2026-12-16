@@ -161,7 +161,9 @@ func runOrganize(args []string, flags map[string]bool) error {
 		log.Info("organization completed successfully")
 	}
 
-	printSummary(stats)
+	if !quiet {
+		printSummary(stats)
+	}
 	return nil
 }
 
@@ -170,12 +172,6 @@ func runScan(args []string, flags map[string]bool) error {
 	cfg, err := loadConfig(args, flags["top-level"])
 	if err != nil {
 		return err
-	}
-	if len(args) > 0 {
-		cfg.SourceDirectory = args[0]
-		if err := cfg.Validate(); err != nil {
-			return err
-		}
 	}
 	cfg.Security.DryRun = true
 
@@ -194,7 +190,9 @@ func runScan(args []string, flags map[string]bool) error {
 		return fmt.Errorf("scan failed: %w", err)
 	}
 
-	printSummary(stats)
+	if !quiet {
+		printSummary(stats)
+	}
 	return nil
 }
 
@@ -231,6 +229,8 @@ func loadConfig(args []string, topLevelSet bool) (*config.Config, error) {
 
 	if sourceDir != "" {
 		cfg.SourceDirectory = sourceDir
+	} else if len(args) > 0 {
+		cfg.SourceDirectory = args[0]
 	}
 	if targetDir != "" {
 		cfg.TargetDirectory = &targetDir
@@ -239,9 +239,6 @@ func loadConfig(args []string, topLevelSet bool) (*config.Config, error) {
 		cfg.Processing.TopLevelOnly = topLevel
 	}
 
-	if cfg.SourceDirectory == "" && len(args) > 0 {
-		cfg.SourceDirectory = args[0]
-	}
 	if cfg.SourceDirectory == "" {
 		cfg.SourceDirectory = "."
 	}
